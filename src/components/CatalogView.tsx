@@ -1,6 +1,6 @@
 import React, { useMemo, useState } from 'react';
-import { Search, Plus, X, MapPin, Car } from 'lucide-react';
-import { ContentItem, ContentType, SeasonPlan } from '../types/iracing';
+import { Search, Plus, X, MapPin, Car, Pencil, Trash2 } from 'lucide-react';
+import { ContentCategory, ContentItem, ContentType, SeasonPlan } from '../types/iracing';
 import {
   formatMoney,
   formatOfficialUsd,
@@ -8,26 +8,34 @@ import {
   getItemStatus,
 } from '../utils/calculations';
 import { StatusButton } from './StatusButton';
+import { ConfirmDialog } from './ConfirmDialog';
 
 interface CatalogViewProps {
   plan: SeasonPlan;
   onCycleOwnership: (driverId: string, itemId: string) => void;
   onAddCatalogItem: (item: ContentItem) => void;
+  onUpdateCatalogItem: (item: ContentItem) => void;
+  onDeleteCatalogItem: (itemId: string) => void;
 }
 
 export const CatalogView: React.FC<CatalogViewProps> = ({
   plan,
   onCycleOwnership,
   onAddCatalogItem,
+  onUpdateCatalogItem,
+  onDeleteCatalogItem,
 }) => {
   const [search, setSearch] = useState('');
   const [typeFilter, setTypeFilter] = useState<'all' | 'track' | 'car' | 'paid'>('all');
-  const [showAddModal, setShowAddModal] = useState(false);
+  const [showModal, setShowModal] = useState(false);
+  const [editingItem, setEditingItem] = useState<ContentItem | null>(null);
+  const [deletingItem, setDeletingItem] = useState<ContentItem | null>(null);
 
-  // New item form state
+  // Add/Edit item form state
   const [name, setName] = useState('');
   const [shortName, setShortName] = useState('');
   const [type, setType] = useState<ContentType>('track');
+  const [category, setCategory] = useState<ContentCategory>('Road');
   const [price, setPrice] = useState('14.95');
   const [isBase, setIsBase] = useState(false);
   const [country, setCountry] = useState('');
@@ -56,26 +64,51 @@ export const CatalogView: React.FC<CatalogViewProps> = ({
       });
   }, [plan.catalog, search, typeFilter, usageMap]);
 
-  const handleCreateItem = (e: React.FormEvent) => {
+  const openAddModal = () => {
+    setEditingItem(null);
+    setName('');
+    setShortName('');
+    setType('track');
+    setCategory('Road');
+    setPrice('14.95');
+    setIsBase(false);
+    setCountry('');
+    setShowModal(true);
+  };
+
+  const openEditModal = (item: ContentItem) => {
+    setEditingItem(item);
+    setName(item.name);
+    setShortName(item.shortName);
+    setType(item.type);
+    setCategory(item.category);
+    setPrice(item.isBase ? '0' : String(item.price));
+    setIsBase(item.isBase);
+    setCountry(item.country ?? '');
+    setShowModal(true);
+  };
+
+  const handleSaveItem = (e: React.FormEvent) => {
     e.preventDefault();
     if (!name.trim()) return;
     const numericPrice = isBase ? 0 : Math.max(0, parseFloat(price) || 0);
-    onAddCatalogItem({
-      id: `${type === 'track' ? 'trk' : 'car'}-${Date.now()}`,
+    const payload: ContentItem = {
+      id: editingItem ? editingItem.id : `${type === 'track' ? 'trk' : 'car'}-${Date.now()}`,
       name: name.trim(),
       shortName: shortName.trim() || name.trim(),
       type,
       price: numericPrice,
       isBase: isBase || numericPrice === 0,
       country: type === 'track' ? country.trim() || undefined : undefined,
-      category: type === 'car' ? 'GT' : 'Road',
-    });
-    setName('');
-    setShortName('');
-    setCountry('');
-    setIsBase(false);
-    setPrice('14.95');
-    setShowAddModal(false);
+      category,
+    };
+    if (editingItem) {
+      onUpdateCatalogItem(payload);
+    } else {
+      onAddCatalogItem(payload);
+    }
+    setShowModal(false);
+    setEditingItem(null);
   };
 
   return (
@@ -92,7 +125,7 @@ export const CatalogView: React.FC<CatalogViewProps> = ({
 
         <button
           type="button"
-          onClick={() => setShowAddModal(true)}
+          onClick={openAddModal}
           className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold rounded-lg bg-[#E12D39] text-white hover:bg-[#C81E2B] whitespace-nowrap shrink-0 transition-colors cursor-pointer self-start md:self-auto"
         >
           <Plus className="w-3.5 h-3.5" aria-hidden="true" />
@@ -163,13 +196,14 @@ export const CatalogView: React.FC<CatalogViewProps> = ({
                     </span>
                   </th>
                 ))}
+                <th className="py-3 pl-2 pr-5 font-medium text-right whitespace-nowrap">Acciones</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100 dark:divide-slate-800/70 text-sm">
               {filteredItems.length === 0 ? (
                 <tr>
                   <td
-                    colSpan={3 + plan.drivers.length}
+                    colSpan={4 + plan.drivers.length}
                     className="py-12 px-4 text-center"
                   >
                     <p className="text-sm text-slate-600 dark:text-slate-300 font-medium">
@@ -184,7 +218,7 @@ export const CatalogView: React.FC<CatalogViewProps> = ({
                         </p>
                         <button
                           type="button"
-                          onClick={() => setShowAddModal(true)}
+                          onClick={openAddModal}
                           className="mt-4 inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold rounded-lg bg-[#E12D39] text-white hover:bg-[#C81E2B] cursor-pointer"
                         >
                           <Plus className="w-3.5 h-3.5" aria-hidden="true" />
@@ -265,6 +299,26 @@ export const CatalogView: React.FC<CatalogViewProps> = ({
                           </td>
                         );
                       })}
+                      <td className="py-3 pl-2 pr-5 text-right whitespace-nowrap">
+                        <div className="inline-flex items-center gap-1">
+                          <button
+                            type="button"
+                            onClick={() => openEditModal(item)}
+                            title={`Editar ${item.shortName}`}
+                            className="p-1.5 rounded-md text-slate-400 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer"
+                          >
+                            <Pencil className="w-3.5 h-3.5" aria-hidden="true" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setDeletingItem(item)}
+                            title={`Eliminar ${item.shortName}`}
+                            className="p-1.5 rounded-md text-slate-400 hover:text-rose-600 dark:hover:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40 transition-colors cursor-pointer"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
+                          </button>
+                        </div>
+                      </td>
                     </tr>
                   );
                 })
@@ -274,33 +328,36 @@ export const CatalogView: React.FC<CatalogViewProps> = ({
         </div>
       </section>
 
-      {/* Add Content Modal */}
-      {showAddModal && (
+      {/* Add / Edit Content Modal */}
+      {showModal && (
         <div
           className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs"
           role="dialog"
           aria-modal="true"
-          aria-labelledby="add-item-title"
+          aria-labelledby="catalog-item-title"
         >
           <div className="w-full max-w-md rounded-xl bg-white dark:bg-[#131822] border border-slate-200 dark:border-slate-800 p-6 shadow-xl">
             <div className="flex items-center justify-between pb-4 border-b border-slate-100 dark:border-slate-800">
               <h3
-                id="add-item-title"
+                id="catalog-item-title"
                 className="font-display text-2xl font-bold text-slate-900 dark:text-white"
               >
-                Añadir circuito o auto
+                {editingItem ? 'Editar contenido' : 'Añadir circuito o auto'}
               </h3>
               <button
                 type="button"
-                onClick={() => setShowAddModal(false)}
+                onClick={() => {
+                  setShowModal(false);
+                  setEditingItem(null);
+                }}
                 className="p-1.5 rounded-md text-slate-400 hover:text-slate-900 dark:hover:text-white cursor-pointer"
               >
                 <X className="w-4 h-4" />
               </button>
             </div>
 
-            <form onSubmit={handleCreateItem} className="mt-4 space-y-4">
-              <div className="grid grid-cols-2 gap-3">
+            <form onSubmit={handleSaveItem} className="mt-4 space-y-4">
+              <div className="grid grid-cols-3 gap-3">
                 <div>
                   <label className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1.5">
                     Tipo
@@ -310,12 +367,33 @@ export const CatalogView: React.FC<CatalogViewProps> = ({
                     onChange={(e) => {
                       const next = e.target.value as ContentType;
                       setType(next);
-                      if (!isBase) setPrice(next === 'car' ? '11.95' : '14.95');
+                      if (!editingItem && !isBase) {
+                        setPrice(next === 'car' ? '11.95' : '14.95');
+                      }
+                      if (!editingItem) {
+                        setCategory(next === 'car' ? 'GT' : 'Road');
+                      }
                     }}
                     className="w-full px-3 py-2 text-sm rounded-lg bg-slate-50 dark:bg-[#0B0E14] border border-slate-200 dark:border-slate-800 text-slate-900 dark:text-white focus:outline-none focus:border-[#E12D39]"
                   >
                     <option value="track">Circuito</option>
                     <option value="car">Auto</option>
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1.5">
+                    Categoría
+                  </label>
+                  <select
+                    value={category}
+                    onChange={(e) => setCategory(e.target.value as ContentCategory)}
+                    className="w-full px-3 py-2 text-sm rounded-lg bg-slate-50 dark:bg-[#0B0E14] border border-slate-200 dark:border-slate-800 text-slate-900 dark:text-white focus:outline-none focus:border-[#E12D39]"
+                  >
+                    <option value="Road">Road</option>
+                    <option value="GT">GT</option>
+                    <option value="Formula">Formula</option>
+                    <option value="Oval">Oval</option>
                   </select>
                 </div>
 
@@ -393,25 +471,65 @@ export const CatalogView: React.FC<CatalogViewProps> = ({
                 <span>Es contenido base gratuito de iRacing</span>
               </label>
 
-              <div className="pt-2 flex items-center justify-end gap-2">
-                <button
-                  type="button"
-                  onClick={() => setShowAddModal(false)}
-                  className="px-4 py-2 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
-                >
-                  Cancelar
-                </button>
-                <button
-                  type="submit"
-                  className="px-4 py-2 text-xs font-semibold rounded-lg bg-[#E12D39] text-white hover:bg-[#C81E2B] cursor-pointer"
-                >
-                  Añadir al catálogo
-                </button>
+              <div className="pt-2 flex items-center justify-between gap-2">
+                {editingItem ? (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const target = editingItem;
+                      setShowModal(false);
+                      setEditingItem(null);
+                      setDeletingItem(target);
+                    }}
+                    className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium rounded-lg text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40 cursor-pointer"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
+                    <span>Eliminar</span>
+                  </button>
+                ) : (
+                  <span />
+                )}
+
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowModal(false);
+                      setEditingItem(null);
+                    }}
+                    className="px-4 py-2 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
+                  >
+                    Cancelar
+                  </button>
+                  <button
+                    type="submit"
+                    className="px-4 py-2 text-xs font-semibold rounded-lg bg-[#E12D39] text-white hover:bg-[#C81E2B] cursor-pointer"
+                  >
+                    {editingItem ? 'Guardar cambios' : 'Añadir al catálogo'}
+                  </button>
+                </div>
               </div>
             </form>
           </div>
         </div>
       )}
+
+      <ConfirmDialog
+        open={Boolean(deletingItem)}
+        title={`¿Eliminar "${deletingItem?.shortName ?? ''}"?`}
+        description={
+          deletingItem && (usageMap[deletingItem.id]?.length ?? 0) > 0
+            ? `Este contenido está asignado en ${usageMap[deletingItem.id].join(', ')}. Al eliminarlo se quitará del catálogo, de esas series y del estado de compra de cada piloto.`
+            : 'Se eliminará del catálogo y del estado de compra de todos los pilotos en tiempo real.'
+        }
+        onCancel={() => setDeletingItem(null)}
+        onConfirm={() => {
+          if (deletingItem) {
+            onDeleteCatalogItem(deletingItem.id);
+          }
+          setDeletingItem(null);
+        }}
+      />
     </div>
   );
 };

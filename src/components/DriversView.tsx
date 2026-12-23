@@ -10,6 +10,9 @@ import {
   UserPlus,
   Globe,
   SlidersHorizontal,
+  Pencil,
+  ChevronDown,
+  ChevronUp,
 } from 'lucide-react';
 import { CurrencyCode, Driver, OwnershipStatus, SeasonPlan } from '../types/iracing';
 import {
@@ -20,6 +23,7 @@ import {
   getDriverCurrency,
   getEffectiveRate,
 } from '../utils/calculations';
+import { ConfirmDialog } from './ConfirmDialog';
 
 interface DriversViewProps {
   plan: SeasonPlan;
@@ -51,7 +55,10 @@ export const DriversView: React.FC<DriversViewProps> = ({
 }) => {
   const [scope, setScope] = useState<'active' | 'all'>('active');
   const [expandedFxDriverId, setExpandedFxDriverId] = useState<string | null>(null);
-  const [showAddModal, setShowAddModal] = useState(false);
+  const [expandedOwnedDriverId, setExpandedOwnedDriverId] = useState<string | null>(null);
+  const [showDriverModal, setShowDriverModal] = useState(false);
+  const [editingDriver, setEditingDriver] = useState<Driver | null>(null);
+  const [deletingDriver, setDeletingDriver] = useState<Driver | null>(null);
   const [newName, setNewName] = useState('');
   const [newHandle, setNewHandle] = useState('');
   const [newColor, setNewColor] = useState(DRIVER_COLORS[4]);
@@ -68,7 +75,31 @@ export const DriversView: React.FC<DriversViewProps> = ({
     return plan.drivers.map((drv) => computeDriverSummary(plan, drv, target));
   }, [plan, activeSeries, scope]);
 
-  const handleCreateDriver = (e: React.FormEvent) => {
+  const openAddDriverModal = () => {
+    setEditingDriver(null);
+    setNewName('');
+    setNewHandle('');
+    setNewColor(DRIVER_COLORS[plan.drivers.length % DRIVER_COLORS.length]);
+    setNewClub40(false);
+    setNewCurrency('USD');
+    setNewTaxPercent('0');
+    setNewNotes('');
+    setShowDriverModal(true);
+  };
+
+  const openEditDriverModal = (drv: Driver) => {
+    setEditingDriver(drv);
+    setNewName(drv.name);
+    setNewHandle(drv.handle);
+    setNewColor(drv.color);
+    setNewClub40(drv.club40);
+    setNewCurrency(getDriverCurrency(drv, plan.currency));
+    setNewTaxPercent(drv.taxRatePercent ? String(drv.taxRatePercent) : '0');
+    setNewNotes(drv.notes ?? '');
+    setShowDriverModal(true);
+  };
+
+  const handleSaveDriver = (e: React.FormEvent) => {
     e.preventDefault();
     if (!newName.trim()) return;
     const cleanHandle =
@@ -77,24 +108,33 @@ export const DriversView: React.FC<DriversViewProps> = ({
         .trim()
         .toLowerCase()
         .replace(/[^a-z0-9]/g, '_')}`;
+    const formattedHandle = cleanHandle.startsWith('@') ? cleanHandle : `@${cleanHandle}`;
     const parsedTax = Math.max(0, Math.min(200, parseFloat(newTaxPercent) || 0));
-    onAddDriver({
-      id: `drv-${Date.now()}`,
-      name: newName.trim(),
-      handle: cleanHandle.startsWith('@') ? cleanHandle : `@${cleanHandle}`,
-      color: newColor,
-      club40: newClub40,
-      currency: newCurrency,
-      taxRatePercent: parsedTax > 0 ? parsedTax : 0,
-      notes: newNotes.trim() || undefined,
-    });
-    setNewName('');
-    setNewHandle('');
-    setNewNotes('');
-    setNewClub40(false);
-    setNewCurrency('USD');
-    setNewTaxPercent('0');
-    setShowAddModal(false);
+
+    if (editingDriver) {
+      onUpdateDriver(editingDriver.id, {
+        name: newName.trim(),
+        handle: formattedHandle,
+        color: newColor,
+        club40: newClub40,
+        currency: newCurrency,
+        taxRatePercent: parsedTax > 0 ? parsedTax : 0,
+        notes: newNotes.trim() || undefined,
+      });
+    } else {
+      onAddDriver({
+        id: `drv-${Date.now()}`,
+        name: newName.trim(),
+        handle: formattedHandle,
+        color: newColor,
+        club40: newClub40,
+        currency: newCurrency,
+        taxRatePercent: parsedTax > 0 ? parsedTax : 0,
+        notes: newNotes.trim() || undefined,
+      });
+    }
+    setShowDriverModal(false);
+    setEditingDriver(null);
   };
 
   return (
@@ -138,7 +178,7 @@ export const DriversView: React.FC<DriversViewProps> = ({
 
           <button
             type="button"
-            onClick={() => setShowAddModal(true)}
+            onClick={openAddDriverModal}
             className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold rounded-lg bg-[#E12D39] text-white hover:bg-[#C81E2B] whitespace-nowrap shrink-0 transition-colors cursor-pointer"
           >
             <UserPlus className="w-3.5 h-3.5" aria-hidden="true" />
@@ -158,7 +198,7 @@ export const DriversView: React.FC<DriversViewProps> = ({
           </p>
           <button
             type="button"
-            onClick={() => setShowAddModal(true)}
+            onClick={openAddDriverModal}
             className="mt-4 inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold rounded-lg bg-[#E12D39] text-white hover:bg-[#C81E2B] cursor-pointer"
           >
             <Plus className="w-4 h-4" />
@@ -226,16 +266,23 @@ export const DriversView: React.FC<DriversViewProps> = ({
                         <span className="whitespace-nowrap">Club 40</span>
                       </label>
 
-                      {plan.drivers.length > 1 && (
-                        <button
-                          type="button"
-                          onClick={() => onRemoveDriver(driver.id)}
-                          title={`Eliminar a ${driver.name}`}
-                          className="p-2 rounded-md text-slate-400 hover:text-rose-600 dark:hover:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40 transition-colors cursor-pointer"
-                        >
-                          <Trash2 className="w-4 h-4" aria-hidden="true" />
-                        </button>
-                      )}
+                      <button
+                        type="button"
+                        onClick={() => openEditDriverModal(driver)}
+                        title={`Editar a ${driver.name}`}
+                        className="p-2 rounded-md text-slate-400 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer"
+                      >
+                        <Pencil className="w-4 h-4" aria-hidden="true" />
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => setDeletingDriver(driver)}
+                        title={`Eliminar a ${driver.name}`}
+                        className="p-2 rounded-md text-slate-400 hover:text-rose-600 dark:hover:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40 transition-colors cursor-pointer"
+                      >
+                        <Trash2 className="w-4 h-4" aria-hidden="true" />
+                      </button>
                     </div>
                   </div>
 
@@ -575,6 +622,72 @@ export const DriversView: React.FC<DriversViewProps> = ({
                       </ul>
                     )}
                   </div>
+
+                  {/* Collapsible Owned Items (allows reverting accidental marks) */}
+                  {(() => {
+                    const ownedPaidItems = plan.catalog.filter((item) => {
+                      if (item.isBase) return false;
+                      if ((plan.ownership[driver.id]?.[item.id] ?? 'missing') !== 'owned') {
+                        return false;
+                      }
+                      if (scope === 'active' && activeSeries) {
+                        return (
+                          activeSeries.carIds.includes(item.id) ||
+                          activeSeries.weeks.some((w) => w.trackId === item.id)
+                        );
+                      }
+                      return true;
+                    });
+                    if (ownedPaidItems.length === 0) return null;
+                    return (
+                      <div className="pt-2 border-t border-slate-100 dark:border-slate-800/80">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setExpandedOwnedDriverId((prev) =>
+                              prev === driver.id ? null : driver.id
+                            )
+                          }
+                          className="w-full flex items-center justify-between text-xs font-medium text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white cursor-pointer py-1"
+                        >
+                          <span>En garaje (de pago): {ownedPaidItems.length}</span>
+                          {expandedOwnedDriverId === driver.id ? (
+                            <ChevronUp className="w-3.5 h-3.5" aria-hidden="true" />
+                          ) : (
+                            <ChevronDown className="w-3.5 h-3.5" aria-hidden="true" />
+                          )}
+                        </button>
+
+                        {expandedOwnedDriverId === driver.id && (
+                          <ul className="mt-1.5 divide-y divide-slate-100 dark:divide-slate-800/60">
+                            {ownedPaidItems.map((item) => (
+                              <li
+                                key={item.id}
+                                className="py-1.5 flex items-center justify-between gap-2 text-xs"
+                              >
+                                <span className="text-slate-700 dark:text-slate-300 truncate">
+                                  {item.shortName}{' '}
+                                  <span className="text-slate-400">
+                                    · {item.type === 'car' ? 'Auto' : 'Circuito'}
+                                  </span>
+                                </span>
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    onSetOwnership(driver.id, item.id, 'missing')
+                                  }
+                                  title="Quitar del garaje y volver a pendiente"
+                                  className="text-xs text-slate-500 hover:text-rose-600 dark:hover:text-rose-400 whitespace-nowrap cursor-pointer"
+                                >
+                                  Quitar
+                                </button>
+                              </li>
+                            ))}
+                          </ul>
+                        )}
+                      </div>
+                    );
+                  })()}
                 </div>
               </article>
             );
@@ -582,32 +695,35 @@ export const DriversView: React.FC<DriversViewProps> = ({
         </section>
       )}
 
-      {/* Add Driver Modal */}
-      {showAddModal && (
+      {/* Add / Edit Driver Modal */}
+      {showDriverModal && (
         <div
           className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs"
           role="dialog"
           aria-modal="true"
-          aria-labelledby="add-driver-title"
+          aria-labelledby="driver-modal-title"
         >
           <div className="w-full max-w-md rounded-xl bg-white dark:bg-[#131822] border border-slate-200 dark:border-slate-800 p-6 shadow-xl">
             <div className="flex items-center justify-between pb-4 border-b border-slate-100 dark:border-slate-800">
               <h3
-                id="add-driver-title"
+                id="driver-modal-title"
                 className="font-display text-2xl font-bold text-slate-900 dark:text-white"
               >
-                Añadir piloto al equipo
+                {editingDriver ? `Editar a ${editingDriver.name}` : 'Añadir piloto al equipo'}
               </h3>
               <button
                 type="button"
-                onClick={() => setShowAddModal(false)}
+                onClick={() => {
+                  setShowDriverModal(false);
+                  setEditingDriver(null);
+                }}
                 className="p-1.5 rounded-md text-slate-400 hover:text-slate-900 dark:hover:text-white cursor-pointer"
               >
                 <X className="w-4 h-4" />
               </button>
             </div>
 
-            <form onSubmit={handleCreateDriver} className="mt-4 space-y-4">
+            <form onSubmit={handleSaveDriver} className="mt-4 space-y-4">
               <div>
                 <label className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1.5">
                   Nombre del piloto
@@ -715,25 +831,61 @@ export const DriversView: React.FC<DriversViewProps> = ({
                 <span>Tiene Club 40 en iRacing (20% de descuento fijo)</span>
               </label>
 
-              <div className="pt-2 flex items-center justify-end gap-2">
-                <button
-                  type="button"
-                  onClick={() => setShowAddModal(false)}
-                  className="px-4 py-2 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
-                >
-                  Cancelar
-                </button>
-                <button
-                  type="submit"
-                  className="px-4 py-2 text-xs font-semibold rounded-lg bg-[#E12D39] text-white hover:bg-[#C81E2B] cursor-pointer"
-                >
-                  Guardar piloto
-                </button>
+              <div className="pt-2 flex items-center justify-between gap-2">
+                {editingDriver ? (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const target = editingDriver;
+                      setShowDriverModal(false);
+                      setEditingDriver(null);
+                      setDeletingDriver(target);
+                    }}
+                    className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium rounded-lg text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40 cursor-pointer"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
+                    <span>Eliminar</span>
+                  </button>
+                ) : (
+                  <span />
+                )}
+
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowDriverModal(false);
+                      setEditingDriver(null);
+                    }}
+                    className="px-4 py-2 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
+                  >
+                    Cancelar
+                  </button>
+                  <button
+                    type="submit"
+                    className="px-4 py-2 text-xs font-semibold rounded-lg bg-[#E12D39] text-white hover:bg-[#C81E2B] cursor-pointer"
+                  >
+                    {editingDriver ? 'Guardar cambios' : 'Guardar piloto'}
+                  </button>
+                </div>
               </div>
             </form>
           </div>
         </div>
       )}
+
+      <ConfirmDialog
+        open={Boolean(deletingDriver)}
+        title={`¿Eliminar a "${deletingDriver?.name ?? ''}"?`}
+        description="Se quitará al piloto y todo su registro de compras en tiempo real para todo el equipo."
+        onCancel={() => setDeletingDriver(null)}
+        onConfirm={() => {
+          if (deletingDriver) {
+            onRemoveDriver(deletingDriver.id);
+          }
+          setDeletingDriver(null);
+        }}
+      />
     </div>
   );
 };

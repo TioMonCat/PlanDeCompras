@@ -33,7 +33,9 @@ import {
 import { auth, signInWithGoogle, signOutUser } from './firebase';
 import {
   clearTeamData,
+  deleteCatalogItem,
   deleteDriver,
+  deleteSeries,
   ensureTeamDocument,
   getActiveTeamId,
   importPlanIntoFirestore,
@@ -290,6 +292,30 @@ export function App() {
     showToast(`Serie "${series.shortName}" guardada en tiempo real`);
   };
 
+  const handleUpdateSeries = (series: RacingSeries) => {
+    if (!user) return;
+    setPlan((prev) => ({
+      ...prev,
+      series: prev.series.map((s) => (s.id === series.id ? series : s)),
+    }));
+    void upsertSeries(teamId, series, user.uid);
+    showToast(`Serie "${series.shortName}" actualizada`);
+  };
+
+  const handleDeleteSeries = (seriesId: string) => {
+    if (!user) return;
+    const remaining = plan.series.filter((s) => s.id !== seriesId);
+    setPlan((prev) => ({
+      ...prev,
+      series: prev.series.filter((s) => s.id !== seriesId),
+    }));
+    if (activeSeriesId === seriesId) {
+      setActiveSeriesId(remaining[0]?.id ?? '');
+    }
+    void deleteSeries(teamId, seriesId);
+    showToast('Serie eliminada');
+  };
+
   const handleAddDriver = (driver: Driver) => {
     if (!user) return;
     setPlan((prev) => ({
@@ -328,6 +354,11 @@ export function App() {
 
   const handleRemoveDriver = (driverId: string) => {
     if (!user) return;
+    if (driverTimersRef.current[driverId]) {
+      window.clearTimeout(driverTimersRef.current[driverId]);
+      delete driverTimersRef.current[driverId];
+    }
+    delete pendingDriverRef.current[driverId];
     setPlan((prev) => {
       const nextOwn = { ...prev.ownership };
       delete nextOwn[driverId];
@@ -349,6 +380,56 @@ export function App() {
     }));
     void upsertCatalogItem(teamId, item, user.uid);
     showToast(`"${item.shortName}" guardado en tiempo real`);
+  };
+
+  const handleUpdateCatalogItem = (item: ContentItem) => {
+    if (!user) return;
+    setPlan((prev) => ({
+      ...prev,
+      catalog: prev.catalog.map((c) => (c.id === item.id ? item : c)),
+    }));
+    void upsertCatalogItem(teamId, item, user.uid);
+    showToast(`"${item.shortName}" actualizado`);
+  };
+
+  const handleDeleteCatalogItem = (itemId: string) => {
+    if (!user) return;
+    const affectedSeries: RacingSeries[] = [];
+    const nextSeries = plan.series.map((s) => {
+      const hasCar = s.carIds.includes(itemId);
+      const hasTrack = s.weeks.some((w) => w.trackId === itemId);
+      if (!hasCar && !hasTrack) return s;
+      const cleaned: RacingSeries = {
+        ...s,
+        carIds: s.carIds.filter((id) => id !== itemId),
+        weeks: s.weeks.map((w) =>
+          w.trackId === itemId ? { ...w, trackId: '' } : w
+        ),
+      };
+      affectedSeries.push(cleaned);
+      return cleaned;
+    });
+
+    setPlan((prev) => {
+      const nextOwn: SeasonPlan['ownership'] = {};
+      for (const [drvId, map] of Object.entries(prev.ownership)) {
+        const copy = { ...map };
+        delete copy[itemId];
+        nextOwn[drvId] = copy;
+      }
+      return {
+        ...prev,
+        catalog: prev.catalog.filter((c) => c.id !== itemId),
+        series: nextSeries,
+        ownership: nextOwn,
+      };
+    });
+
+    void deleteCatalogItem(teamId, itemId);
+    affectedSeries.forEach((ser) => {
+      void upsertSeries(teamId, ser, user.uid);
+    });
+    showToast('Contenido eliminado del catálogo');
   };
 
   const handleReplacePlan = async (nextPlan: SeasonPlan) => {
@@ -789,6 +870,8 @@ export function App() {
                   onCycleOwnership={handleCycleOwnership}
                   onUpdateWeek={handleUpdateWeek}
                   onAddSeries={handleAddSeries}
+                  onUpdateSeries={handleUpdateSeries}
+                  onDeleteSeries={handleDeleteSeries}
                 />
               )}
 
@@ -808,6 +891,8 @@ export function App() {
                   plan={plan}
                   onCycleOwnership={handleCycleOwnership}
                   onAddCatalogItem={handleAddCatalogItem}
+                  onUpdateCatalogItem={handleUpdateCatalogItem}
+                  onDeleteCatalogItem={handleDeleteCatalogItem}
                 />
               )}
 

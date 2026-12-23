@@ -11,6 +11,7 @@ import {
   setDoc,
   Timestamp,
   Unsubscribe,
+  where,
   writeBatch,
 } from 'firebase/firestore';
 import { db, handleFirestoreError, OperationType } from '../firebase';
@@ -431,6 +432,14 @@ export async function deleteDriver(teamId: string, driverId: string): Promise<vo
   const path = `teams/${safeTeamId}/drivers/${safeId}`;
   try {
     await deleteDoc(doc(db, 'teams', safeTeamId, 'drivers', safeId));
+    const ownSnap = await getDocs(
+      query(collection(db, `teams/${safeTeamId}/ownership`), where('driverId', '==', safeId), limit(400))
+    );
+    if (!ownSnap.empty) {
+      const batch = writeBatch(db);
+      ownSnap.docs.forEach((docSnap) => batch.delete(docSnap.ref));
+      await batch.commit();
+    }
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, path);
   }
@@ -454,6 +463,28 @@ export async function upsertCatalogItem(
   }
 }
 
+export async function deleteCatalogItem(
+  teamId: string,
+  itemId: string
+): Promise<void> {
+  const safeTeamId = sanitizeId(teamId);
+  const safeId = sanitizeId(itemId);
+  const path = `teams/${safeTeamId}/catalog/${safeId}`;
+  try {
+    await deleteDoc(doc(db, 'teams', safeTeamId, 'catalog', safeId));
+    const ownSnap = await getDocs(
+      query(collection(db, `teams/${safeTeamId}/ownership`), where('itemId', '==', safeId), limit(400))
+    );
+    if (!ownSnap.empty) {
+      const batch = writeBatch(db);
+      ownSnap.docs.forEach((docSnap) => batch.delete(docSnap.ref));
+      await batch.commit();
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
 export async function upsertSeries(
   teamId: string,
   series: RacingSeries,
@@ -469,6 +500,20 @@ export async function upsertSeries(
     );
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export async function deleteSeries(
+  teamId: string,
+  seriesId: string
+): Promise<void> {
+  const safeTeamId = sanitizeId(teamId);
+  const safeId = sanitizeId(seriesId);
+  const path = `teams/${safeTeamId}/series/${safeId}`;
+  try {
+    await deleteDoc(doc(db, 'teams', safeTeamId, 'series', safeId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
   }
 }
 

@@ -1,5 +1,7 @@
 export type ContentType = 'track' | 'car';
 
+export type ContentCategory = 'Road' | 'Formula' | 'Oval' | 'GT';
+
 export type OwnershipStatus = 'owned' | 'planned' | 'missing';
 
 export type LicenseClass = 'R' | 'D' | 'C' | 'B' | 'A';
@@ -25,7 +27,7 @@ export interface ContentItem {
   price: number; // Official iRacing USD price (0 for base content, 11.95 or 14.95 standard)
   isBase: boolean;
   country?: string;
-  category: 'Road' | 'Formula' | 'Oval' | 'GT';
+  category: ContentCategory;
 }
 
 export interface Driver {
