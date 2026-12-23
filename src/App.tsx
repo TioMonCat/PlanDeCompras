@@ -14,6 +14,7 @@ import {
   X,
   LogOut,
   Cloud,
+  AlertCircle,
 } from 'lucide-react';
 import {
   ContentItem,
@@ -82,11 +83,12 @@ export function App() {
     return saved === 'dark';
   });
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
-  const [toast, setToast] = useState<string | null>(null);
+  const [toast, setToast] = useState<{ message: string; type: 'success' | 'error' } | null>(null);
 
   // Debounce refs so typing never triggers rapid Firestore writes
   const metaRef = useRef<TeamMetaSnapshot | null>(null);
   const metaTimerRef = useRef<number | null>(null);
+  const toastTimerRef = useRef<number | null>(null);
   const pendingMetaPatchRef = useRef<Partial<SeasonPlan>>({});
   const driverTimersRef = useRef<Record<string, number>>({});
   const pendingDriverRef = useRef<Record<string, Driver>>({});
@@ -162,7 +164,7 @@ export function App() {
             setPlan((prev) => ({ ...prev, ownership }));
           },
           onError: () => {
-            setToast('Error de sincronización con la nube');
+            showToast('Error de sincronización con la nube', 'error');
           },
         });
       } catch (err) {
@@ -181,11 +183,22 @@ export function App() {
     };
   }, [authReady, user, teamId]);
 
-  const showToast = (message: string) => {
-    setToast(message);
-    window.setTimeout(() => {
-      setToast((prev) => (prev === message ? null : prev));
-    }, 2600);
+  const showToast = (message: string, type: 'success' | 'error' = 'success') => {
+    setToast({ message, type });
+    if (toastTimerRef.current) {
+      window.clearTimeout(toastTimerRef.current);
+    }
+    toastTimerRef.current = window.setTimeout(() => {
+      setToast((prev) => (prev?.message === message ? null : prev));
+    }, type === 'error' ? 5000 : 2600);
+  };
+
+  const describeWriteError = (err: unknown, fallback: string): string => {
+    const raw = err instanceof Error ? err.message : '';
+    if (raw.includes('permission-denied') || raw.includes('Missing or insufficient permissions')) {
+      return 'Sin permisos para guardar o eliminar. Verifica tu sesión de Google.';
+    }
+    return fallback;
   };
 
   const handleGoogleLogin = async () => {
@@ -218,7 +231,7 @@ export function App() {
   );
 
   // --- Real-Time Firestore Mutations ---
-  const handleCycleOwnership = (driverId: string, itemId: string) => {
+  const handleCycleOwnership = async (driverId: string, itemId: string) => {
     if (!user) return;
     const item = plan.catalog.find((c) => c.id === itemId);
     if (!item || item.isBase) return;
@@ -238,15 +251,30 @@ export function App() {
       },
     }));
 
-    void upsertOwnership(teamId, driverId, itemId, next, user.uid);
+    try {
+      await upsertOwnership(teamId, driverId, itemId, next, user.uid);
+    } catch (err) {
+      setPlan((prev) => ({
+        ...prev,
+        ownership: {
+          ...prev.ownership,
+          [driverId]: {
+            ...(prev.ownership[driverId] ?? {}),
+            [itemId]: current,
+          },
+        },
+      }));
+      showToast(describeWriteError(err, 'No se pudo actualizar el estado.'), 'error');
+    }
   };
 
-  const handleSetOwnership = (
+  const handleSetOwnership = async (
     driverId: string,
     itemId: string,
     status: OwnershipStatus
   ) => {
     if (!user) return;
+    const previous: OwnershipStatus = plan.ownership[driverId]?.[itemId] ?? 'missing';
     setPlan((prev) => ({
       ...prev,
       ownership: {
@@ -257,10 +285,24 @@ export function App() {
         },
       },
     }));
-    void upsertOwnership(teamId, driverId, itemId, status, user.uid);
+    try {
+      await upsertOwnership(teamId, driverId, itemId, status, user.uid);
+    } catch (err) {
+      setPlan((prev) => ({
+        ...prev,
+        ownership: {
+          ...prev.ownership,
+          [driverId]: {
+            ...(prev.ownership[driverId] ?? {}),
+            [itemId]: previous,
+          },
+        },
+      }));
+      showToast(describeWriteError(err, 'No se pudo actualizar el estado.'), 'error');
+    }
   };
 
-  const handleUpdateWeek = (
+  const handleUpdateWeek = async (
     seriesId: string,
     weekNum: number,
     updated: Partial<ScheduleWeek>
@@ -268,6 +310,7 @@ export function App() {
     if (!user) return;
     const target = plan.series.find((s) => s.id === seriesId);
     if (!target) return;
+    const prevSeries = target;
     const nextSeries: RacingSeries = {
       ...target,
       weeks: target.weeks.map((w) =>
@@ -278,32 +321,63 @@ export function App() {
       ...prev,
       series: prev.series.map((s) => (s.id === seriesId ? nextSeries : s)),
     }));
-    void upsertSeries(teamId, nextSeries, user.uid);
-    showToast(`Semana ${String(weekNum).padStart(2, '0')} sincronizada`);
+    try {
+      await upsertSeries(teamId, nextSeries, user.uid);
+      showToast('Fecha de carrera actualizada');
+    } catch (err) {
+      setPlan((prev) => ({
+        ...prev,
+        series: prev.series.map((s) => (s.id === seriesId ? prevSeries : s)),
+      }));
+      showToast(describeWriteError(err, 'No se pudo guardar la fecha de carrera.'), 'error');
+    }
   };
 
-  const handleAddSeries = (series: RacingSeries) => {
+  const handleAddSeries = async (series: RacingSeries) => {
     if (!user) return;
+    const prevSeriesId = activeSeriesId;
     setPlan((prev) => ({
       ...prev,
       series: [...prev.series, series],
     }));
-    void upsertSeries(teamId, series, user.uid);
-    showToast(`Serie "${series.shortName}" guardada en tiempo real`);
+    try {
+      await upsertSeries(teamId, series, user.uid);
+      showToast(`Serie "${series.shortName}" guardada en tiempo real`);
+    } catch (err) {
+      setPlan((prev) => ({
+        ...prev,
+        series: prev.series.filter((s) => s.id !== series.id),
+      }));
+      setActiveSeriesId(prevSeriesId);
+      showToast(describeWriteError(err, 'No se pudo crear la serie.'), 'error');
+    }
   };
 
-  const handleUpdateSeries = (series: RacingSeries) => {
+  const handleUpdateSeries = async (series: RacingSeries) => {
     if (!user) return;
+    const prevTarget = plan.series.find((s) => s.id === series.id);
     setPlan((prev) => ({
       ...prev,
       series: prev.series.map((s) => (s.id === series.id ? series : s)),
     }));
-    void upsertSeries(teamId, series, user.uid);
-    showToast(`Serie "${series.shortName}" actualizada`);
+    try {
+      await upsertSeries(teamId, series, user.uid);
+      showToast(`Cambios guardados en "${series.shortName}"`);
+    } catch (err) {
+      if (prevTarget) {
+        setPlan((prev) => ({
+          ...prev,
+          series: prev.series.map((s) => (s.id === series.id ? prevTarget : s)),
+        }));
+      }
+      showToast(describeWriteError(err, 'No se pudieron guardar los cambios de la serie.'), 'error');
+    }
   };
 
-  const handleDeleteSeries = (seriesId: string) => {
+  const handleDeleteSeries = async (seriesId: string) => {
     if (!user) return;
+    const removed = plan.series.find((s) => s.id === seriesId);
+    const prevActiveId = activeSeriesId;
     const remaining = plan.series.filter((s) => s.id !== seriesId);
     setPlan((prev) => ({
       ...prev,
@@ -312,18 +386,39 @@ export function App() {
     if (activeSeriesId === seriesId) {
       setActiveSeriesId(remaining[0]?.id ?? '');
     }
-    void deleteSeries(teamId, seriesId);
-    showToast('Serie eliminada');
+    try {
+      await deleteSeries(teamId, seriesId);
+      showToast('Serie eliminada');
+    } catch (err) {
+      if (removed) {
+        setPlan((prev) => ({
+          ...prev,
+          series: prev.series.some((s) => s.id === removed.id)
+            ? prev.series
+            : [...prev.series, removed],
+        }));
+        setActiveSeriesId(prevActiveId);
+      }
+      showToast(describeWriteError(err, 'No se pudo eliminar la serie.'), 'error');
+    }
   };
 
-  const handleAddDriver = (driver: Driver) => {
+  const handleAddDriver = async (driver: Driver) => {
     if (!user) return;
     setPlan((prev) => ({
       ...prev,
       drivers: [...prev.drivers, driver],
     }));
-    void upsertDriver(teamId, driver, user.uid);
-    showToast(`${driver.name} añadido para todo el equipo`);
+    try {
+      await upsertDriver(teamId, driver, user.uid);
+      showToast(`${driver.name} añadido para todo el equipo`);
+    } catch (err) {
+      setPlan((prev) => ({
+        ...prev,
+        drivers: prev.drivers.filter((d) => d.id !== driver.id),
+      }));
+      showToast(describeWriteError(err, 'No se pudo añadir el piloto.'), 'error');
+    }
   };
 
   const handleUpdateDriver = (driverId: string, patch: Partial<Driver>) => {
@@ -346,19 +441,25 @@ export function App() {
     driverTimersRef.current[driverId] = window.setTimeout(() => {
       const latest = pendingDriverRef.current[driverId];
       if (latest) {
-        void upsertDriver(teamId, latest, user.uid);
         delete pendingDriverRef.current[driverId];
+        upsertDriver(teamId, latest, user.uid).catch((err) => {
+          showToast(describeWriteError(err, 'No se pudo actualizar el piloto.'), 'error');
+        });
       }
     }, 650);
   };
 
-  const handleRemoveDriver = (driverId: string) => {
+  const handleRemoveDriver = async (driverId: string) => {
     if (!user) return;
     if (driverTimersRef.current[driverId]) {
       window.clearTimeout(driverTimersRef.current[driverId]);
       delete driverTimersRef.current[driverId];
     }
     delete pendingDriverRef.current[driverId];
+    const removedDriver = plan.drivers.find((d) => d.id === driverId);
+    const removedOwnership = plan.ownership[driverId];
+    const relatedItemIds = Object.keys(removedOwnership ?? {});
+
     setPlan((prev) => {
       const nextOwn = { ...prev.ownership };
       delete nextOwn[driverId];
@@ -368,32 +469,72 @@ export function App() {
         ownership: nextOwn,
       };
     });
-    void deleteDriver(teamId, driverId);
-    showToast('Piloto eliminado');
+
+    try {
+      await deleteDriver(teamId, driverId, relatedItemIds);
+      showToast('Piloto eliminado');
+    } catch (err) {
+      if (removedDriver) {
+        setPlan((prev) => ({
+          ...prev,
+          drivers: prev.drivers.some((d) => d.id === removedDriver.id)
+            ? prev.drivers
+            : [...prev.drivers, removedDriver],
+          ownership: removedOwnership
+            ? { ...prev.ownership, [driverId]: removedOwnership }
+            : prev.ownership,
+        }));
+      }
+      showToast(describeWriteError(err, 'No se pudo eliminar el piloto.'), 'error');
+    }
   };
 
-  const handleAddCatalogItem = (item: ContentItem) => {
+  const handleAddCatalogItem = async (item: ContentItem) => {
     if (!user) return;
     setPlan((prev) => ({
       ...prev,
       catalog: [item, ...prev.catalog],
     }));
-    void upsertCatalogItem(teamId, item, user.uid);
-    showToast(`"${item.shortName}" guardado en tiempo real`);
+    try {
+      await upsertCatalogItem(teamId, item, user.uid);
+      showToast(`"${item.shortName}" guardado en tiempo real`);
+    } catch (err) {
+      setPlan((prev) => ({
+        ...prev,
+        catalog: prev.catalog.filter((c) => c.id !== item.id),
+      }));
+      showToast(describeWriteError(err, 'No se pudo añadir al catálogo.'), 'error');
+    }
   };
 
-  const handleUpdateCatalogItem = (item: ContentItem) => {
+  const handleUpdateCatalogItem = async (item: ContentItem) => {
     if (!user) return;
+    const prevItem = plan.catalog.find((c) => c.id === item.id);
     setPlan((prev) => ({
       ...prev,
       catalog: prev.catalog.map((c) => (c.id === item.id ? item : c)),
     }));
-    void upsertCatalogItem(teamId, item, user.uid);
-    showToast(`"${item.shortName}" actualizado`);
+    try {
+      await upsertCatalogItem(teamId, item, user.uid);
+      showToast(`"${item.shortName}" actualizado`);
+    } catch (err) {
+      if (prevItem) {
+        setPlan((prev) => ({
+          ...prev,
+          catalog: prev.catalog.map((c) => (c.id === item.id ? prevItem : c)),
+        }));
+      }
+      showToast(describeWriteError(err, 'No se pudo actualizar el elemento.'), 'error');
+    }
   };
 
-  const handleDeleteCatalogItem = (itemId: string) => {
+  const handleDeleteCatalogItem = async (itemId: string) => {
     if (!user) return;
+    const prevCatalog = plan.catalog;
+    const prevSeries = plan.series;
+    const prevOwnership = plan.ownership;
+    const relatedDriverIds = Object.keys(plan.ownership);
+
     const affectedSeries: RacingSeries[] = [];
     const nextSeries = plan.series.map((s) => {
       const hasCar = s.carIds.includes(itemId);
@@ -425,11 +566,21 @@ export function App() {
       };
     });
 
-    void deleteCatalogItem(teamId, itemId);
-    affectedSeries.forEach((ser) => {
-      void upsertSeries(teamId, ser, user.uid);
-    });
-    showToast('Contenido eliminado del catálogo');
+    try {
+      await deleteCatalogItem(teamId, itemId, relatedDriverIds);
+      await Promise.all(
+        affectedSeries.map((ser) => upsertSeries(teamId, ser, user.uid))
+      );
+      showToast('Contenido eliminado del catálogo');
+    } catch (err) {
+      setPlan((prev) => ({
+        ...prev,
+        catalog: prevCatalog,
+        series: prevSeries,
+        ownership: prevOwnership,
+      }));
+      showToast(describeWriteError(err, 'No se pudo eliminar del catálogo.'), 'error');
+    }
   };
 
   const handleReplacePlan = async (nextPlan: SeasonPlan) => {
@@ -452,7 +603,7 @@ export function App() {
       const toSave = pendingMetaPatchRef.current;
       pendingMetaPatchRef.current = {};
       if (!latestMeta) return;
-      void saveTeamMeta(
+      saveTeamMeta(
         teamId,
         latestMeta,
         {
@@ -463,7 +614,9 @@ export function App() {
           updatedBy: toSave.updatedBy ?? (user.displayName ?? user.email ?? ''),
         },
         user.uid
-      );
+      ).catch((err) => {
+        showToast(describeWriteError(err, 'No se pudieron guardar los ajustes.'), 'error');
+      });
     }, 900);
   };
 
@@ -736,7 +889,10 @@ export function App() {
                           {sum.driver.name}
                         </span>
                         <span className="block text-[11px] font-mono tabular-nums text-slate-500 dark:text-slate-400">
-                          {sum.readyWeeksWithPlanned}/12 sem. · {drvCurrency}
+                          {activeSeries
+                            ? `${sum.readyWeeksWithPlanned}/${activeSeries.weeks.length} fechas`
+                            : 'Sin serie'}{' '}
+                          · {drvCurrency}
                         </span>
                       </div>
                     </div>
@@ -1005,11 +1161,19 @@ export function App() {
       {/* Toast */}
       {toast && (
         <div
-          role="status"
-          className="fixed bottom-5 right-5 z-50 flex items-center gap-2 px-4 py-2.5 rounded-lg bg-slate-900 dark:bg-white text-white dark:text-slate-900 text-xs font-medium shadow-lg"
+          role={toast.type === 'error' ? 'alert' : 'status'}
+          className={`fixed bottom-5 right-5 z-50 flex items-center gap-2 px-4 py-2.5 rounded-lg text-xs font-medium shadow-lg max-w-sm ${
+            toast.type === 'error'
+              ? 'bg-rose-700 text-white'
+              : 'bg-slate-900 dark:bg-white text-white dark:text-slate-900'
+          }`}
         >
-          <Check className="w-4 h-4 text-emerald-400 dark:text-emerald-600 shrink-0" />
-          <span>{toast}</span>
+          {toast.type === 'error' ? (
+            <AlertCircle className="w-4 h-4 text-rose-200 shrink-0" />
+          ) : (
+            <Check className="w-4 h-4 text-emerald-400 dark:text-emerald-600 shrink-0" />
+          )}
+          <span>{toast.message}</span>
         </div>
       )}
     </div>

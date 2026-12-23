@@ -426,27 +426,46 @@ export const DriversView: React.FC<DriversViewProps> = ({
                     </div>
 
                     <div>
-                      <p className="text-xs text-slate-500 dark:text-slate-400">
-                        Semanas listas
-                      </p>
-                      <p className="mt-1 font-mono tabular-nums text-lg sm:text-xl font-semibold text-slate-900 dark:text-white">
-                        {sum.readyWeeksWithPlanned}{' '}
-                        <span className="text-sm font-normal text-slate-400">/ 12</span>
-                      </p>
-                      <p
-                        className={`mt-0.5 text-xs flex items-center gap-1 ${
-                          sum.earnsCreditWithPlanned
-                            ? 'text-emerald-700 dark:text-emerald-400'
-                            : 'text-amber-700 dark:text-amber-400'
-                        }`}
-                      >
-                        <Award className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-                        <span>
-                          {sum.earnsCreditWithPlanned
-                            ? 'Gana crédito 8/12'
-                            : `Faltan ${Math.max(0, 8 - sum.readyWeeksWithPlanned)} sem.`}
-                        </span>
-                      </p>
+                      {(() => {
+                        const targetSeries =
+                          scope === 'active' ? activeSeries : plan.series[0] ?? null;
+                        const totalDates = targetSeries?.weeks.length ?? 0;
+                        return (
+                          <>
+                            <p className="text-xs text-slate-500 dark:text-slate-400">
+                              Fechas listas
+                            </p>
+                            <p className="mt-1 font-mono tabular-nums text-lg sm:text-xl font-semibold text-slate-900 dark:text-white">
+                              {sum.readyWeeksWithPlanned}{' '}
+                              <span className="text-sm font-normal text-slate-400">
+                                / {totalDates}
+                              </span>
+                            </p>
+                            {totalDates >= 8 ? (
+                              <p
+                                className={`mt-0.5 text-xs flex items-center gap-1 ${
+                                  sum.earnsCreditWithPlanned
+                                    ? 'text-emerald-700 dark:text-emerald-400'
+                                    : 'text-amber-700 dark:text-amber-400'
+                                }`}
+                              >
+                                <Award className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                                <span>
+                                  {sum.earnsCreditWithPlanned
+                                    ? 'Gana crédito 8+'
+                                    : `Faltan ${Math.max(0, 8 - sum.readyWeeksWithPlanned)} fechas`}
+                                </span>
+                              </p>
+                            ) : (
+                              <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
+                                {totalDates === 0
+                                  ? 'Sin fechas añadidas'
+                                  : `${sum.readyWeeksWithPlanned}/${totalDates} listas`}
+                              </p>
+                            )}
+                          </>
+                        );
+                      })()}
                     </div>
 
                     <div>

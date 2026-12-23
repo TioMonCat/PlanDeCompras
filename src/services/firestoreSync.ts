@@ -11,7 +11,6 @@ import {
   setDoc,
   Timestamp,
   Unsubscribe,
-  where,
   writeBatch,
 } from 'firebase/firestore';
 import { db, handleFirestoreError, OperationType } from '../firebase';
@@ -132,10 +131,10 @@ export function sanitizeCatalogPayload(item: ContentItem, uid: string) {
 }
 
 export function sanitizeSeriesPayload(series: RacingSeries, uid: string) {
-  const cleanWeeks = series.weeks.slice(0, 16).map((w) => {
+  const cleanWeeks = series.weeks.slice(0, 60).map((w, idx) => {
     const obj: Record<string, unknown> = {
-      week: Math.max(1, Math.min(16, Math.round(w.week))),
-      startDate: clampStr(w.startDate, 20, '2026-12-15'),
+      week: Math.max(1, Math.min(999, Math.round(w.week || idx + 1))),
+      startDate: clampStr(w.startDate, 20, ''),
       trackId: w.trackId ? sanitizeId(w.trackId) : '',
     };
     if (w.layout && w.layout.trim()) obj.layout = w.layout.trim().slice(0, 80);
@@ -426,20 +425,42 @@ export async function upsertDriver(
   }
 }
 
-export async function deleteDriver(teamId: string, driverId: string): Promise<void> {
-  const safeTeamId = sanitizeId(teamId);
-  const safeId = sanitizeId(driverId);
-  const path = `teams/${safeTeamId}/drivers/${safeId}`;
+async function deleteOwnershipDocsByIds(
+  safeTeamId: string,
+  entryIds: string[]
+): Promise<void> {
+  if (entryIds.length === 0) return;
   try {
-    await deleteDoc(doc(db, 'teams', safeTeamId, 'drivers', safeId));
-    const ownSnap = await getDocs(
-      query(collection(db, `teams/${safeTeamId}/ownership`), where('driverId', '==', safeId), limit(400))
-    );
-    if (!ownSnap.empty) {
+    for (let i = 0; i < entryIds.length; i += 400) {
+      const chunk = entryIds.slice(i, i + 400);
       const batch = writeBatch(db);
-      ownSnap.docs.forEach((docSnap) => batch.delete(docSnap.ref));
+      chunk.forEach((entryId) => {
+        if (entryId && !entryId.includes('/')) {
+          batch.delete(doc(db, 'teams', safeTeamId, 'ownership', entryId));
+        }
+      });
       await batch.commit();
     }
+  } catch (error) {
+    console.warn('Could not clean up related ownership docs:', error);
+  }
+}
+
+export async function deleteDriver(
+  teamId: string,
+  driverId: string,
+  relatedItemIds: string[] = []
+): Promise<void> {
+  const safeTeamId = sanitizeId(teamId);
+  const docId = driverId.trim();
+  if (!docId || docId.includes('/')) return;
+  const path = `teams/${safeTeamId}/drivers/${docId}`;
+  try {
+    await deleteDoc(doc(db, 'teams', safeTeamId, 'drivers', docId));
+    const entryIds = relatedItemIds.map((itemId) =>
+      sanitizeId(`${sanitizeId(docId)}__${sanitizeId(itemId)}`)
+    );
+    await deleteOwnershipDocsByIds(safeTeamId, entryIds);
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, path);
   }
@@ -465,21 +486,19 @@ export async function upsertCatalogItem(
 
 export async function deleteCatalogItem(
   teamId: string,
-  itemId: string
+  itemId: string,
+  relatedDriverIds: string[] = []
 ): Promise<void> {
   const safeTeamId = sanitizeId(teamId);
-  const safeId = sanitizeId(itemId);
-  const path = `teams/${safeTeamId}/catalog/${safeId}`;
+  const docId = itemId.trim();
+  if (!docId || docId.includes('/')) return;
+  const path = `teams/${safeTeamId}/catalog/${docId}`;
   try {
-    await deleteDoc(doc(db, 'teams', safeTeamId, 'catalog', safeId));
-    const ownSnap = await getDocs(
-      query(collection(db, `teams/${safeTeamId}/ownership`), where('itemId', '==', safeId), limit(400))
+    await deleteDoc(doc(db, 'teams', safeTeamId, 'catalog', docId));
+    const entryIds = relatedDriverIds.map((drvId) =>
+      sanitizeId(`${sanitizeId(drvId)}__${sanitizeId(docId)}`)
     );
-    if (!ownSnap.empty) {
-      const batch = writeBatch(db);
-      ownSnap.docs.forEach((docSnap) => batch.delete(docSnap.ref));
-      await batch.commit();
-    }
+    await deleteOwnershipDocsByIds(safeTeamId, entryIds);
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, path);
   }
@@ -508,10 +527,11 @@ export async function deleteSeries(
   seriesId: string
 ): Promise<void> {
   const safeTeamId = sanitizeId(teamId);
-  const safeId = sanitizeId(seriesId);
-  const path = `teams/${safeTeamId}/series/${safeId}`;
+  const docId = seriesId.trim();
+  if (!docId || docId.includes('/')) return;
+  const path = `teams/${safeTeamId}/series/${docId}`;
   try {
-    await deleteDoc(doc(db, 'teams', safeTeamId, 'series', safeId));
+    await deleteDoc(doc(db, 'teams', safeTeamId, 'series', docId));
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, path);
   }
@@ -548,11 +568,14 @@ export async function clearTeamData(teamId: string): Promise<void> {
   for (const sub of subcollections) {
     const colPath = `teams/${safeTeamId}/${sub}`;
     try {
-      const snap = await getDocs(query(collection(db, colPath), limit(400)));
-      if (snap.empty) continue;
-      const batch = writeBatch(db);
-      snap.docs.forEach((docSnap) => batch.delete(docSnap.ref));
-      await batch.commit();
+      while (true) {
+        const snap = await getDocs(query(collection(db, colPath), limit(400)));
+        if (snap.empty) break;
+        const batch = writeBatch(db);
+        snap.docs.forEach((docSnap) => batch.delete(docSnap.ref));
+        await batch.commit();
+        if (snap.size < 400) break;
+      }
     } catch (error) {
       handleFirestoreError(error, OperationType.DELETE, colPath);
     }

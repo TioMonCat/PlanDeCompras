@@ -341,28 +341,38 @@ export function generateDiscordMarkdown(
     const missingNames = s.missingItems.map((i) => i.shortName).join(', ') || 'Ninguno';
     const plannedNames = s.plannedItems.map((i) => i.shortName).join(', ') || 'Ninguno';
     lines.push(
-      `- **${driver.name}** (${drvCurrency}): ${s.readyWeeksWithPlanned}/12 semanas listas · Carrito: ${usdText}${localText} (${discountPct}% desc.) · En carrito: ${plannedNames} · Faltan: ${missingNames}`
+      `- **${driver.name}** (${drvCurrency}): ${s.readyWeeksWithPlanned}/${activeSeries.weeks.length} fechas listas · Carrito: ${usdText}${localText} (${discountPct}% desc.) · En carrito: ${plannedNames} · Faltan: ${missingNames}`
     );
   }
   lines.push('');
-  lines.push('**Calendario 12 Semanas:**');
-  for (const w of activeSeries.weeks) {
-    const track = plan.catalog.find((c) => c.id === w.trackId);
-    const readyDrivers = plan.drivers.filter(
-      (d) => isDriverReadyForWeek(plan, d.id, activeSeries, w.trackId, true).ready
-    );
-    const missingDrivers = plan.drivers.filter(
-      (d) => !isDriverReadyForWeek(plan, d.id, activeSeries, w.trackId, true).ready
-    );
-    const missingText =
-      missingDrivers.length === 0
-        ? 'Equipo completo'
-        : `Falta: ${missingDrivers.map((d) => d.name).join(', ')}`;
-    lines.push(
-      `S${String(w.week).padStart(2, '0')} (${formatShortDate(w.startDate)}) · **${
-        track?.shortName ?? w.trackId
-      }** — ${readyDrivers.length}/${plan.drivers.length} listos (${missingText})`
-    );
+  lines.push('**Fechas de carrera:**');
+  const sortedWeeks = [...activeSeries.weeks].sort((a, b) => {
+    if (a.startDate && b.startDate) return a.startDate.localeCompare(b.startDate);
+    if (a.startDate) return -1;
+    if (b.startDate) return 1;
+    return a.week - b.week;
+  });
+  if (sortedWeeks.length === 0) {
+    lines.push('Sin fechas de carrera cargadas todavía.');
+  } else {
+    sortedWeeks.forEach((w, idx) => {
+      const track = plan.catalog.find((c) => c.id === w.trackId);
+      const readyDrivers = plan.drivers.filter(
+        (d) => isDriverReadyForWeek(plan, d.id, activeSeries, w.trackId, true).ready
+      );
+      const missingDrivers = plan.drivers.filter(
+        (d) => !isDriverReadyForWeek(plan, d.id, activeSeries, w.trackId, true).ready
+      );
+      const missingText =
+        missingDrivers.length === 0
+          ? 'Equipo completo'
+          : `Falta: ${missingDrivers.map((d) => d.name).join(', ')}`;
+      lines.push(
+        `#${String(idx + 1).padStart(2, '0')} (${formatShortDate(w.startDate)}) · **${
+          track?.shortName ?? (w.trackId || 'Sin circuito')
+        }** — ${readyDrivers.length}/${plan.drivers.length} listos (${missingText})`
+      );
+    });
   }
   return lines.join('\n');
 }

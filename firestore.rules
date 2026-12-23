@@ -114,7 +114,7 @@ service cloud.firestore {
         && data.category is string && data.category in ['GT', 'Formula', 'Road']
         && data.participationCredit is number && data.participationCredit >= 0 && data.participationCredit <= 100
         && data.carIds is list && data.carIds.size() <= 30 && (data.carIds.size() == 0 || data.carIds[0] is string)
-        && data.weeks is list && data.weeks.size() <= 16 && (data.weeks.size() == 0 || data.weeks[0] is map)
+        && data.weeks is list && data.weeks.size() <= 60 && (data.weeks.size() == 0 || data.weeks[0] is map)
         && data.updatedByUid == request.auth.uid
         && data.updatedAt == request.time;
     }

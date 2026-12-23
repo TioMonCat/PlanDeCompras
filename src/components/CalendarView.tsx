@@ -63,8 +63,10 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
   const [includePlannedInReadiness, setIncludePlannedInReadiness] = useState(true);
   const [heroImgFailed, setHeroImgFailed] = useState(false);
 
-  // Edit week modal state
+  // Add / Edit / Delete race date modal state
   const [editingWeek, setEditingWeek] = useState<ScheduleWeek | null>(null);
+  const [isAddingWeek, setIsAddingWeek] = useState(false);
+  const [deletingWeek, setDeletingWeek] = useState<ScheduleWeek | null>(null);
   const [editTrackId, setEditTrackId] = useState('');
   const [editDate, setEditDate] = useState('');
   const [editLayout, setEditLayout] = useState('');
@@ -142,33 +144,42 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
   const filteredWeeks = useMemo(() => {
     if (!activeSeries) return [];
     const q = searchQuery.trim().toLowerCase();
-    return activeSeries.weeks.filter((w) => {
-      const track = plan.catalog.find((c) => c.id === w.trackId);
-      if (q) {
-        const hay = `${track?.name ?? ''} ${track?.shortName ?? ''} ${track?.country ?? ''} ${w.layout ?? ''} ${w.notes ?? ''} semana ${w.week}`.toLowerCase();
-        if (!hay.includes(q)) return false;
-      }
+    return [...activeSeries.weeks]
+      .sort((a, b) => {
+        if (a.startDate && b.startDate) {
+          const cmp = a.startDate.localeCompare(b.startDate);
+          if (cmp !== 0) return cmp;
+        } else if (a.startDate && !b.startDate) return -1;
+        else if (!a.startDate && b.startDate) return 1;
+        return a.week - b.week;
+      })
+      .filter((w) => {
+        const track = plan.catalog.find((c) => c.id === w.trackId);
+        if (q) {
+          const hay = `${track?.name ?? ''} ${track?.shortName ?? ''} ${track?.country ?? ''} ${w.layout ?? ''} ${w.notes ?? ''} ${w.startDate} ${formatShortDate(w.startDate)}`.toLowerCase();
+          if (!hay.includes(q)) return false;
+        }
 
-      const relevantDrivers =
-        focusDriverId === 'all'
-          ? plan.drivers
-          : plan.drivers.filter((d) => d.id === focusDriverId);
+        const relevantDrivers =
+          focusDriverId === 'all'
+            ? plan.drivers
+            : plan.drivers.filter((d) => d.id === focusDriverId);
 
-      const allReady = relevantDrivers.every(
-        (d) =>
-          isDriverReadyForWeek(
-            plan,
-            d.id,
-            activeSeries,
-            w.trackId,
-            includePlannedInReadiness
-          ).ready
-      );
+        const allReady = relevantDrivers.every(
+          (d) =>
+            isDriverReadyForWeek(
+              plan,
+              d.id,
+              activeSeries,
+              w.trackId,
+              includePlannedInReadiness
+            ).ready
+        );
 
-      if (readinessFilter === 'ready') return allReady;
-      if (readinessFilter === 'missing') return !allReady;
-      return true;
-    });
+        if (readinessFilter === 'ready') return allReady;
+        if (readinessFilter === 'missing') return !allReady;
+        return true;
+      });
   }, [
     activeSeries,
     plan,
@@ -178,7 +189,20 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
     includePlannedInReadiness,
   ]);
 
+  const openAddRaceDate = () => {
+    if (!activeSeries) return;
+    const maxWeek = activeSeries.weeks.reduce((max, w) => Math.max(max, w.week), 0);
+    const today = new Date().toISOString().slice(0, 10);
+    setIsAddingWeek(true);
+    setEditingWeek({ week: maxWeek + 1, startDate: today, trackId: '' });
+    setEditTrackId('');
+    setEditDate(today);
+    setEditLayout('');
+    setEditNotes('');
+  };
+
   const openEditWeek = (week: ScheduleWeek) => {
+    setIsAddingWeek(false);
     setEditingWeek(week);
     setEditTrackId(week.trackId);
     setEditDate(week.startDate);
@@ -189,13 +213,28 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
   const handleSaveWeek = (e: React.FormEvent) => {
     e.preventDefault();
     if (!editingWeek || !activeSeries) return;
-    onUpdateWeek(activeSeries.id, editingWeek.week, {
-      trackId: editTrackId,
-      startDate: editDate,
-      layout: editLayout.trim() || undefined,
-      notes: editNotes.trim() || undefined,
-    });
+    if (isAddingWeek) {
+      const nextEntry: ScheduleWeek = {
+        week: editingWeek.week,
+        startDate: editDate,
+        trackId: editTrackId,
+        layout: editLayout.trim() || undefined,
+        notes: editNotes.trim() || undefined,
+      };
+      onUpdateSeries({
+        ...activeSeries,
+        weeks: [...activeSeries.weeks, nextEntry],
+      });
+    } else {
+      onUpdateWeek(activeSeries.id, editingWeek.week, {
+        trackId: editTrackId,
+        startDate: editDate,
+        layout: editLayout.trim() || undefined,
+        notes: editNotes.trim() || undefined,
+      });
+    }
     setEditingWeek(null);
+    setIsAddingWeek(false);
   };
 
   const openAddSeriesModal = () => {
@@ -243,18 +282,6 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
       };
       onUpdateSeries(updated);
     } else {
-      const defaultTrackIds = tracks.slice(0, 12).map((t) => t.id);
-      const baseDate = new Date(2026, 11, 15);
-      const weeks: ScheduleWeek[] = Array.from({ length: 12 }, (_, idx) => {
-        const d = new Date(baseDate);
-        d.setDate(d.getDate() + idx * 7);
-        return {
-          week: idx + 1,
-          startDate: d.toISOString().slice(0, 10),
-          trackId: defaultTrackIds[idx] ?? '',
-          layout: '',
-        };
-      });
       const created: RacingSeries = {
         id: `ser-${Date.now()}`,
         name: seriesName.trim(),
@@ -263,7 +290,7 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
         category: seriesCategory,
         participationCredit: numericCredit,
         carIds: seriesCarIds,
-        weeks,
+        weeks: [],
       };
       onAddSeries(created);
       onSelectSeries(created.id);
@@ -285,7 +312,7 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
             id="series-modal-title"
             className="font-display text-2xl font-bold text-slate-900 dark:text-white"
           >
-            {editingSeries ? 'Editar serie' : 'Añadir nueva serie de 12 semanas'}
+            {editingSeries ? 'Editar serie' : 'Añadir nueva serie'}
           </h3>
           <button
             type="button"
@@ -370,7 +397,7 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
             </div>
             <div>
               <label className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1.5">
-                Crédito 8/12 (USD)
+                Crédito 8+ carreras (USD)
               </label>
               <input
                 type="number"
@@ -490,7 +517,7 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
               Organiza tu temporada de iRacing desde cero
             </h1>
             <p className="text-sm text-slate-300 leading-relaxed max-w-xl">
-              La página está limpia y lista para que cargues tus propios pilotos, circuitos, autos y calendarios de 12 semanas.
+              La página está limpia y lista para que cargues tus pilotos, circuitos, autos y las fechas de carrera que te sirven de referencia para comprar.
             </p>
             <div className="pt-1 flex flex-wrap items-center gap-3">
               <button
@@ -529,10 +556,10 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
           <div className="p-5 rounded-xl bg-white dark:bg-[#131822] border border-slate-200 dark:border-slate-800 space-y-1.5">
             <p className="font-mono text-xs font-semibold text-[#E12D39]">03.</p>
             <h2 className="font-semibold text-sm text-slate-900 dark:text-white">
-              Crea tus series y comparte el enlace
+              Agrega fechas de carrera
             </h2>
             <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
-              Crea el calendario de 12 semanas, asigna cada pista y comparte la URL permanente para editar en tiempo real con todo tu equipo.
+              Crea una serie y añade manualmente solo los días de carrera que planeen correr para organizar sus compras en tiempo real.
             </p>
           </div>
         </section>
@@ -566,24 +593,26 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
               <span aria-hidden="true">·</span>
               <span>Licencia {activeSeries.license}</span>
               <span aria-hidden="true">·</span>
-              <span>12 Semanas</span>
+              <span>
+                {activeSeries.weeks.length}{' '}
+                {activeSeries.weeks.length === 1 ? 'fecha' : 'fechas'}
+              </span>
               <span aria-hidden="true">·</span>
               <span>
                 Crédito participación {formatOfficialUsd(activeSeries.participationCredit)}
                 {plan.currency !== 'USD'
                   ? ` (≈ ${formatMoney(activeSeries.participationCredit, plan.currency, plan.customRates)})`
-                  : ''}{' '}
-                (8/12)
+                  : ''}
               </span>
             </div>
             <h1 className="font-display text-3xl sm:text-4xl lg:text-5xl font-bold tracking-tight text-white [text-wrap:balance] leading-[1.05]">
               {activeSeries.name}
             </h1>
             <p className="text-sm text-slate-300 max-w-xl leading-relaxed">
-              Haz clic en el estado de cualquier piloto para alternar entre{' '}
+              Agrega tus fechas de carrera como referencia de compra y haz clic en el estado de cada piloto para alternar entre{' '}
               <span className="text-white font-medium">Falta</span>,{' '}
               <span className="text-amber-300 font-medium">En carrito</span> y{' '}
-              <span className="text-emerald-300 font-medium">En garaje</span>. Los descuentos de iRacing y el mínimo de 8 semanas se recalculan al instante.
+              <span className="text-emerald-300 font-medium">En garaje</span>.
             </p>
           </div>
 
@@ -637,11 +666,13 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
       <section className="grid grid-cols-2 lg:grid-cols-4 gap-4">
         <div className="p-4 rounded-xl bg-white dark:bg-[#131822] border border-slate-200 dark:border-slate-800">
           <p className="text-xs text-slate-500 dark:text-slate-400">
-            Semanas con equipo completo
+            Fechas con equipo completo
           </p>
           <p className="mt-1.5 font-mono tabular-nums text-2xl font-semibold text-slate-900 dark:text-white">
             {fullTeamWeeksCount}{' '}
-            <span className="text-sm font-normal text-slate-400">/ 12</span>
+            <span className="text-sm font-normal text-slate-400">
+              / {activeSeries.weeks.length}
+            </span>
           </p>
           <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
             {includePlannedInReadiness ? 'Incluyendo carrito' : 'Solo contenido en garaje'}
@@ -665,7 +696,7 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
 
         <div className="p-4 rounded-xl bg-white dark:bg-[#131822] border border-slate-200 dark:border-slate-800">
           <p className="text-xs text-slate-500 dark:text-slate-400">
-            Pilotos con meta 8/12 semanas
+            Pilotos con meta 8+ carreras
           </p>
           <p className="mt-1.5 font-mono tabular-nums text-2xl font-semibold text-slate-900 dark:text-white">
             {driversHittingCredit}{' '}
@@ -689,7 +720,7 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
                 return t?.isBase;
               }).length
             }{' '}
-            <span className="text-sm font-normal text-slate-400">semanas</span>
+            <span className="text-sm font-normal text-slate-400">fechas</span>
           </p>
           <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
             Disponibles sin costo adicional
@@ -709,7 +740,7 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
             </div>
             <div className="flex items-center gap-3">
               <p className="text-xs text-slate-500 dark:text-slate-400">
-                Basta con tener 1 auto de la lista para correr las 12 semanas
+                Basta con tener 1 auto de la lista para correr las fechas
               </p>
               <button
                 type="button"
@@ -820,7 +851,7 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
               type="text"
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="Buscar circuito o semana..."
+              placeholder="Buscar circuito o fecha..."
               className="w-full pl-9 pr-3 py-2 text-sm rounded-lg bg-white dark:bg-[#131822] border border-slate-200 dark:border-slate-800 text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:border-[#E12D39]"
             />
           </div>
@@ -833,7 +864,7 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
           >
             {(
               [
-                { id: 'all', label: 'Todas (12)' },
+                { id: 'all', label: `Todas (${activeSeries.weeks.length})` },
                 { id: 'missing', label: 'Faltan compras' },
                 { id: 'ready', label: 'Equipo listo' },
               ] as const
@@ -870,6 +901,15 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
         </div>
 
         <div className="flex flex-wrap items-center gap-3">
+          <button
+            type="button"
+            onClick={openAddRaceDate}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold rounded-lg bg-[#E12D39] text-white hover:bg-[#C81E2B] whitespace-nowrap shrink-0 transition-colors cursor-pointer"
+          >
+            <Plus className="w-3.5 h-3.5" aria-hidden="true" />
+            <span>Añadir fecha</span>
+          </button>
+
           <label className="inline-flex items-center gap-2 text-xs text-slate-600 dark:text-slate-400 cursor-pointer select-none">
             <input
               type="checkbox"
@@ -910,7 +950,7 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
         </div>
       </section>
 
-      {/* Empty Search State */}
+      {/* Empty Search / No Race Dates State */}
       {filteredWeeks.length === 0 ? (
         <div className="p-12 text-center rounded-xl bg-white dark:bg-[#131822] border border-slate-200 dark:border-slate-800">
           <CalendarDays
@@ -918,27 +958,42 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
             aria-hidden="true"
           />
           <h3 className="font-display text-xl font-bold text-slate-900 dark:text-white">
-            Sin semanas que coincidan con el filtro
+            {activeSeries.weeks.length === 0
+              ? 'Aún no hay fechas de carrera en esta serie'
+              : 'Sin fechas que coincidan con el filtro'}
           </h3>
           <p className="mt-1 text-sm text-slate-500 dark:text-slate-400">
-            Prueba cambiando el estado o limpiando la búsqueda.
+            {activeSeries.weeks.length === 0
+              ? 'Agrega manualmente los días de carrera que usarán como referencia para comprar.'
+              : 'Prueba cambiando el estado o limpiando la búsqueda.'}
           </p>
-          <button
-            type="button"
-            onClick={() => {
-              setReadinessFilter('all');
-              setFocusDriverId('all');
-              setSearchQuery('');
-            }}
-            className="mt-4 px-4 py-2 text-xs font-semibold rounded-lg bg-[#E12D39] text-white hover:bg-[#C81E2B] transition-colors cursor-pointer"
-          >
-            Mostrar las 12 semanas
-          </button>
+          {activeSeries.weeks.length === 0 ? (
+            <button
+              type="button"
+              onClick={openAddRaceDate}
+              className="mt-4 inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold rounded-lg bg-[#E12D39] text-white hover:bg-[#C81E2B] transition-colors cursor-pointer"
+            >
+              <Plus className="w-4 h-4" aria-hidden="true" />
+              <span>Añadir primera fecha de carrera</span>
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={() => {
+                setReadinessFilter('all');
+                setFocusDriverId('all');
+                setSearchQuery('');
+              }}
+              className="mt-4 px-4 py-2 text-xs font-semibold rounded-lg bg-[#E12D39] text-white hover:bg-[#C81E2B] transition-colors cursor-pointer"
+            >
+              Mostrar todas las fechas
+            </button>
+          )}
         </div>
       ) : viewMode === 'grid' ? (
-        /* 12-Week Cards Grid */
+        /* Race Date Cards Grid */
         <section className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
-          {filteredWeeks.map((week) => {
+          {filteredWeeks.map((week, idx) => {
             const track = plan.catalog.find((c) => c.id === week.trackId);
             const displayedDrivers =
               focusDriverId === 'all'
@@ -971,10 +1026,12 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
                   <div className="flex items-start justify-between gap-3">
                     <div className="flex items-center flex-wrap gap-1.5 text-xs text-slate-500 dark:text-slate-400">
                       <span className="font-mono font-semibold text-slate-900 dark:text-slate-100 tabular-nums">
-                        S{String(week.week).padStart(2, '0')}
+                        #{String(idx + 1).padStart(2, '0')}
                       </span>
                       <span aria-hidden="true">·</span>
-                      <span className="tabular-nums">{formatShortDate(week.startDate)}</span>
+                      <span className="tabular-nums font-medium text-slate-700 dark:text-slate-200">
+                        {formatShortDate(week.startDate)}
+                      </span>
                       {track?.country && (
                         <>
                           <span aria-hidden="true">·</span>
@@ -1016,14 +1073,24 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
                       </span>
                     </div>
 
-                    <button
-                      type="button"
-                      onClick={() => openEditWeek(week)}
-                      title="Editar circuito, fecha o nota de esta semana"
-                      className="p-1.5 rounded-md text-slate-400 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer shrink-0"
-                    >
-                      <Pencil className="w-3.5 h-3.5" aria-hidden="true" />
-                    </button>
+                    <div className="flex items-center gap-0.5 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => openEditWeek(week)}
+                        title="Editar circuito, fecha o nota de esta carrera"
+                        className="p-1.5 rounded-md text-slate-400 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer"
+                      >
+                        <Pencil className="w-3.5 h-3.5" aria-hidden="true" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setDeletingWeek(week)}
+                        title="Eliminar esta fecha de carrera"
+                        className="p-1.5 rounded-md text-slate-400 hover:text-rose-600 dark:hover:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40 transition-colors cursor-pointer"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
+                      </button>
+                    </div>
                   </div>
 
                   {/* Track Title & Layout */}
@@ -1127,8 +1194,8 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
             <table className="w-full text-left border-collapse">
               <thead>
                 <tr className="border-b border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#0F141D] text-xs text-slate-500 dark:text-slate-400">
-                  <th className="py-3 pl-5 pr-3 font-medium whitespace-nowrap">Sem.</th>
-                  <th className="py-3 px-3 font-medium whitespace-nowrap">Inicio</th>
+                  <th className="py-3 pl-5 pr-3 font-medium whitespace-nowrap">#</th>
+                  <th className="py-3 px-3 font-medium whitespace-nowrap">Día carrera</th>
                   <th className="py-3 px-3 font-medium">Circuito</th>
                   <th className="py-3 px-3 font-medium text-right whitespace-nowrap">Precio</th>
                   {plan.drivers.map((drv) => (
@@ -1145,11 +1212,11 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
                     </th>
                   ))}
                   <th className="py-3 px-3 font-medium text-right whitespace-nowrap">Listos</th>
-                  <th className="py-3 pl-2 pr-5 font-medium text-right whitespace-nowrap">Editar</th>
+                  <th className="py-3 pl-2 pr-5 font-medium text-right whitespace-nowrap">Acciones</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 dark:divide-slate-800/70 text-sm">
-                {filteredWeeks.map((week) => {
+                {filteredWeeks.map((week, idx) => {
                   const track = plan.catalog.find((c) => c.id === week.trackId);
                   const readyCount = plan.drivers.filter(
                     (d) =>
@@ -1169,7 +1236,7 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
                       className="hover:bg-slate-50/80 dark:hover:bg-slate-800/30 transition-colors"
                     >
                       <td className="py-3 pl-5 pr-3 font-mono tabular-nums font-semibold text-xs text-slate-900 dark:text-slate-100 whitespace-nowrap">
-                        S{String(week.week).padStart(2, '0')}
+                        #{String(idx + 1).padStart(2, '0')}
                       </td>
                       <td className="py-3 px-3 font-mono tabular-nums text-xs text-slate-500 dark:text-slate-400 whitespace-nowrap">
                         {formatShortDate(week.startDate)}
@@ -1239,15 +1306,25 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
                           {readyCount}/{plan.drivers.length}
                         </span>
                       </td>
-                      <td className="py-3 pl-2 pr-5 text-right">
-                        <button
-                          type="button"
-                          onClick={() => openEditWeek(week)}
-                          className="p-1.5 rounded-md text-slate-400 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer"
-                          title="Editar semana"
-                        >
-                          <Pencil className="w-3.5 h-3.5" aria-hidden="true" />
-                        </button>
+                      <td className="py-3 pl-2 pr-5 text-right whitespace-nowrap">
+                        <div className="inline-flex items-center gap-1">
+                          <button
+                            type="button"
+                            onClick={() => openEditWeek(week)}
+                            className="p-1.5 rounded-md text-slate-400 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer"
+                            title="Editar fecha de carrera"
+                          >
+                            <Pencil className="w-3.5 h-3.5" aria-hidden="true" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setDeletingWeek(week)}
+                            className="p-1.5 rounded-md text-slate-400 hover:text-rose-600 dark:hover:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40 transition-colors cursor-pointer"
+                            title="Eliminar fecha de carrera"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
+                          </button>
+                        </div>
                       </td>
                     </tr>
                   );
@@ -1258,7 +1335,7 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
         </section>
       )}
 
-      {/* Edit Week Modal */}
+      {/* Add / Edit Race Date Modal */}
       {editingWeek && (
         <div
           className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs"
@@ -1272,11 +1349,14 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
                 id="edit-week-title"
                 className="font-display text-2xl font-bold text-slate-900 dark:text-white"
               >
-                Editar Semana {String(editingWeek.week).padStart(2, '0')}
+                {isAddingWeek ? 'Añadir fecha de carrera' : 'Editar fecha de carrera'}
               </h3>
               <button
                 type="button"
-                onClick={() => setEditingWeek(null)}
+                onClick={() => {
+                  setEditingWeek(null);
+                  setIsAddingWeek(false);
+                }}
                 className="p-1.5 rounded-md text-slate-400 hover:text-slate-900 dark:hover:text-white cursor-pointer"
               >
                 <X className="w-4 h-4" />
@@ -1284,35 +1364,14 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
             </div>
 
             <form onSubmit={handleSaveWeek} className="mt-4 space-y-4">
-              <div>
-                <label className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1.5">
-                  Circuito
-                </label>
-                <select
-                  value={editTrackId}
-                  onChange={(e) => setEditTrackId(e.target.value)}
-                  className="w-full px-3 py-2 text-sm rounded-lg bg-slate-50 dark:bg-[#0B0E14] border border-slate-200 dark:border-slate-800 text-slate-900 dark:text-white focus:outline-none focus:border-[#E12D39]"
-                >
-                  <option value="">
-                    {tracks.length === 0
-                      ? 'Sin circuitos aún (añádelos en Catálogo)'
-                      : 'Sin circuito asignado'}
-                  </option>
-                  {tracks.map((t) => (
-                    <option key={t.id} value={t.id}>
-                      {t.shortName} ({t.isBase ? 'Base' : formatOfficialUsd(t.price)})
-                    </option>
-                  ))}
-                </select>
-              </div>
-
-              <div className="grid grid-cols-2 gap-3">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
                   <label className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1.5">
-                    Fecha de inicio
+                    Día de carrera (referencia)
                   </label>
                   <input
                     type="date"
+                    required
                     value={editDate}
                     onChange={(e) => setEditDate(e.target.value)}
                     className="w-full px-3 py-2 text-sm rounded-lg bg-slate-50 dark:bg-[#0B0E14] border border-slate-200 dark:border-slate-800 text-slate-900 dark:text-white focus:outline-none focus:border-[#E12D39]"
@@ -1334,38 +1393,65 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
 
               <div>
                 <label className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1.5">
-                  Nota del equipo (opcional)
+                  Circuito (opcional)
+                </label>
+                <select
+                  value={editTrackId}
+                  onChange={(e) => setEditTrackId(e.target.value)}
+                  className="w-full px-3 py-2 text-sm rounded-lg bg-slate-50 dark:bg-[#0B0E14] border border-slate-200 dark:border-slate-800 text-slate-900 dark:text-white focus:outline-none focus:border-[#E12D39]"
+                >
+                  <option value="">
+                    {tracks.length === 0
+                      ? 'Sin circuitos aún (añádelos en Catálogo)'
+                      : 'Sin circuito asignado'}
+                  </option>
+                  {tracks.map((t) => (
+                    <option key={t.id} value={t.id}>
+                      {t.shortName} ({t.isBase ? 'Base' : formatOfficialUsd(t.price)})
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div>
+                <label className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1.5">
+                  Nota o recordatorio de compra (opcional)
                 </label>
                 <input
                   type="text"
                   value={editNotes}
                   onChange={(e) => setEditNotes(e.target.value)}
-                  placeholder="Ej. Corremos el sábado a las 21:00"
+                  placeholder="Ej. Comprar antes del viernes 21:00"
                   className="w-full px-3 py-2 text-sm rounded-lg bg-slate-50 dark:bg-[#0B0E14] border border-slate-200 dark:border-slate-800 text-slate-900 dark:text-white focus:outline-none focus:border-[#E12D39]"
                 />
               </div>
 
               <div className="pt-2 flex items-center justify-between gap-2">
-                <button
-                  type="button"
-                  onClick={() => {
-                    onUpdateWeek(activeSeries.id, editingWeek.week, {
-                      trackId: '',
-                      layout: undefined,
-                      notes: undefined,
-                    });
-                    setEditingWeek(null);
-                  }}
-                  className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium rounded-lg text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40 cursor-pointer"
-                >
-                  <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
-                  <span>Limpiar semana</span>
-                </button>
+                {!isAddingWeek ? (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const target = editingWeek;
+                      setEditingWeek(null);
+                      setIsAddingWeek(false);
+                      setDeletingWeek(target);
+                    }}
+                    className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium rounded-lg text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40 cursor-pointer"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
+                    <span>Eliminar fecha</span>
+                  </button>
+                ) : (
+                  <span />
+                )}
 
                 <div className="flex items-center gap-2">
                   <button
                     type="button"
-                    onClick={() => setEditingWeek(null)}
+                    onClick={() => {
+                      setEditingWeek(null);
+                      setIsAddingWeek(false);
+                    }}
                     className="px-4 py-2 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
                   >
                     Cancelar
@@ -1375,7 +1461,7 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
                     className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold rounded-lg bg-[#E12D39] text-white hover:bg-[#C81E2B] cursor-pointer"
                   >
                     <Check className="w-3.5 h-3.5" />
-                    <span>Guardar cambios</span>
+                    <span>{isAddingWeek ? 'Añadir fecha' : 'Guardar cambios'}</span>
                   </button>
                 </div>
               </div>
@@ -1390,13 +1476,29 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
       <ConfirmDialog
         open={Boolean(deletingSeries)}
         title={`¿Eliminar la serie "${deletingSeries?.shortName ?? ''}"?`}
-        description="Se eliminará el calendario de 12 semanas de esta serie para todo el equipo. Los circuitos y autos seguirán en tu catálogo."
+        description="Se eliminará esta serie y sus fechas de carrera para todo el equipo. Los circuitos y autos seguirán en tu catálogo."
         onCancel={() => setDeletingSeries(null)}
         onConfirm={() => {
           if (deletingSeries) {
             onDeleteSeries(deletingSeries.id);
           }
           setDeletingSeries(null);
+        }}
+      />
+
+      <ConfirmDialog
+        open={Boolean(deletingWeek)}
+        title={`¿Eliminar la fecha del ${formatShortDate(deletingWeek?.startDate ?? '')}?`}
+        description="Se quitará este día de carrera de la serie para todo el equipo. El circuito seguirá en tu catálogo."
+        onCancel={() => setDeletingWeek(null)}
+        onConfirm={() => {
+          if (deletingWeek && activeSeries) {
+            onUpdateSeries({
+              ...activeSeries,
+              weeks: activeSeries.weeks.filter((w) => w.week !== deletingWeek.week),
+            });
+          }
+          setDeletingWeek(null);
         }}
       />
     </div>

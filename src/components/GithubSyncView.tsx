@@ -18,6 +18,7 @@ import {
   getEffectiveRate,
 } from '../utils/calculations';
 import garagePitwallOpsImg from '../assets/images/garage_pitwall_ops_1797993333259.jpg';
+import { ConfirmDialog } from './ConfirmDialog';
 
 interface GithubSyncViewProps {
   plan: SeasonPlan;
@@ -57,6 +58,7 @@ export const GithubSyncView: React.FC<GithubSyncViewProps> = ({
     text: string;
   } | null>(null);
   const [pasteJson, setPasteJson] = useState('');
+  const [confirmResetOpen, setConfirmResetOpen] = useState(false);
 
   const flashCopied = (key: string) => {
     setCopiedAction(key);
@@ -115,7 +117,7 @@ export const GithubSyncView: React.FC<GithubSyncViewProps> = ({
     if (!activeSeries) {
       setSyncMessage({
         type: 'error',
-        text: 'Primero crea una serie de 12 semanas para generar el resumen de Discord.',
+        text: 'Primero crea una serie para generar el resumen de Discord.',
       });
       return;
     }
@@ -358,7 +360,7 @@ export const GithubSyncView: React.FC<GithubSyncViewProps> = ({
               </span>
               <button
                 type="button"
-                onClick={() => void onResetDefault()}
+                onClick={() => setConfirmResetOpen(true)}
                 className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
               >
                 <RotateCcw className="w-3.5 h-3.5" aria-hidden="true" />
@@ -567,6 +569,23 @@ export const GithubSyncView: React.FC<GithubSyncViewProps> = ({
           </div>
         </div>
       </section>
+
+      <ConfirmDialog
+        open={confirmResetOpen}
+        title="¿Limpiar toda la sala?"
+        description="Se borrarán todos los pilotos, circuitos, autos, series y estados de compra de esta sala en tiempo real."
+        confirmLabel="Limpiar sala"
+        onCancel={() => setConfirmResetOpen(false)}
+        onConfirm={() => {
+          setConfirmResetOpen(false);
+          Promise.resolve(onResetDefault()).catch(() => {
+            setSyncMessage({
+              type: 'error',
+              text: 'No se pudo limpiar la sala. Revisa tu conexión o permisos e intenta de nuevo.',
+            });
+          });
+        }}
+      />
     </div>
   );
 };
