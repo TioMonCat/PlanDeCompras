@@ -1,0 +1,8 @@
+{
+  "name": "ApexPlan — Calendario de Compras iRacing",
+  "description": "Calendario colaborativo para organizar compras de circuitos y autos de iRacing en equipo, calcular descuentos por volumen y sincronizar cambios vía GitHub.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

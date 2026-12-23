@@ -1,0 +1,1204 @@
+import React, { useMemo, useState } from 'react';
+import {
+  CalendarDays,
+  Table2,
+  LayoutGrid,
+  Pencil,
+  Plus,
+  X,
+  Check,
+  Car,
+  AlertCircle,
+  Search,
+} from 'lucide-react';
+import {
+  ContentItem,
+  RacingSeries,
+  ScheduleWeek,
+  SeasonPlan,
+} from '../types/iracing';
+import {
+  computeDriverSummary,
+  formatDriverLocalMoney,
+  formatMoney,
+  formatOfficialUsd,
+  formatShortDate,
+  getDriverCurrency,
+  getItemStatus,
+  hasEligibleCar,
+  isDriverReadyForWeek,
+} from '../utils/calculations';
+import { StatusButton } from './StatusButton';
+
+interface CalendarViewProps {
+  plan: SeasonPlan;
+  activeSeriesId: string;
+  onSelectSeries: (seriesId: string) => void;
+  onCycleOwnership: (driverId: string, itemId: string) => void;
+  onUpdateWeek: (seriesId: string, weekNum: number, updated: Partial<ScheduleWeek>) => void;
+  onAddSeries: (series: RacingSeries) => void;
+}
+
+const HERO_IMAGE = '/src/assets/images/hero_pitwall_track_1797993333342.jpg';
+
+export const CalendarView: React.FC<CalendarViewProps> = ({
+  plan,
+  activeSeriesId,
+  onSelectSeries,
+  onCycleOwnership,
+  onUpdateWeek,
+  onAddSeries,
+}) => {
+  const [viewMode, setViewMode] = useState<'grid' | 'matrix'>('grid');
+  const [readinessFilter, setReadinessFilter] = useState<'all' | 'missing' | 'ready'>('all');
+  const [focusDriverId, setFocusDriverId] = useState<string>('all');
+  const [searchQuery, setSearchQuery] = useState('');
+  const [includePlannedInReadiness, setIncludePlannedInReadiness] = useState(true);
+  const [heroImgFailed, setHeroImgFailed] = useState(false);
+
+  // Edit week modal state
+  const [editingWeek, setEditingWeek] = useState<ScheduleWeek | null>(null);
+  const [editTrackId, setEditTrackId] = useState('');
+  const [editDate, setEditDate] = useState('');
+  const [editLayout, setEditLayout] = useState('');
+  const [editNotes, setEditNotes] = useState('');
+
+  // Add series modal state
+  const [showAddSeries, setShowAddSeries] = useState(false);
+  const [newSeriesName, setNewSeriesName] = useState('');
+  const [newSeriesShort, setNewSeriesShort] = useState('');
+  const [newSeriesLicense, setNewSeriesLicense] = useState<'R' | 'D' | 'C' | 'B' | 'A'>('C');
+  const [newSeriesCarId, setNewSeriesCarId] = useState(
+    plan.catalog.find((c) => c.type === 'car')?.id ?? ''
+  );
+
+  const activeSeries =
+    plan.series.find((s) => s.id === activeSeriesId) ?? plan.series[0];
+
+  const tracks = useMemo(
+    () => plan.catalog.filter((c) => c.type === 'track'),
+    [plan.catalog]
+  );
+  const cars = useMemo(
+    () => plan.catalog.filter((c) => c.type === 'car'),
+    [plan.catalog]
+  );
+
+  const seriesCars = useMemo(() => {
+    if (!activeSeries) return [];
+    return activeSeries.carIds
+      .map((id) => plan.catalog.find((c) => c.id === id))
+      .filter((c): c is ContentItem => Boolean(c));
+  }, [activeSeries, plan.catalog]);
+
+  const driverSummaries = useMemo(() => {
+    if (!activeSeries) return [];
+    return plan.drivers.map((d) => computeDriverSummary(plan, d, activeSeries));
+  }, [plan, activeSeries]);
+
+  const totalTeamPlannedSpend = useMemo(
+    () => driverSummaries.reduce((acc, s) => acc + s.plannedTotal, 0),
+    [driverSummaries]
+  );
+
+  const totalTeamDiscountSaved = useMemo(
+    () => driverSummaries.reduce((acc, s) => acc + s.plannedDiscountAmount, 0),
+    [driverSummaries]
+  );
+
+  const fullTeamWeeksCount = useMemo(() => {
+    if (!activeSeries || plan.drivers.length === 0) return 0;
+    return activeSeries.weeks.filter((w) =>
+      plan.drivers.every(
+        (d) =>
+          isDriverReadyForWeek(
+            plan,
+            d.id,
+            activeSeries,
+            w.trackId,
+            includePlannedInReadiness
+          ).ready
+      )
+    ).length;
+  }, [activeSeries, plan, includePlannedInReadiness]);
+
+  const driversHittingCredit = useMemo(
+    () =>
+      driverSummaries.filter((s) =>
+        includePlannedInReadiness ? s.earnsCreditWithPlanned : s.earnsCreditOwned
+      ).length,
+    [driverSummaries, includePlannedInReadiness]
+  );
+
+  const filteredWeeks = useMemo(() => {
+    if (!activeSeries) return [];
+    const q = searchQuery.trim().toLowerCase();
+    return activeSeries.weeks.filter((w) => {
+      const track = plan.catalog.find((c) => c.id === w.trackId);
+      if (q) {
+        const hay = `${track?.name ?? ''} ${track?.shortName ?? ''} ${track?.country ?? ''} ${w.layout ?? ''} ${w.notes ?? ''} semana ${w.week}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+
+      const relevantDrivers =
+        focusDriverId === 'all'
+          ? plan.drivers
+          : plan.drivers.filter((d) => d.id === focusDriverId);
+
+      const allReady = relevantDrivers.every(
+        (d) =>
+          isDriverReadyForWeek(
+            plan,
+            d.id,
+            activeSeries,
+            w.trackId,
+            includePlannedInReadiness
+          ).ready
+      );
+
+      if (readinessFilter === 'ready') return allReady;
+      if (readinessFilter === 'missing') return !allReady;
+      return true;
+    });
+  }, [
+    activeSeries,
+    plan,
+    searchQuery,
+    focusDriverId,
+    readinessFilter,
+    includePlannedInReadiness,
+  ]);
+
+  const openEditWeek = (week: ScheduleWeek) => {
+    setEditingWeek(week);
+    setEditTrackId(week.trackId);
+    setEditDate(week.startDate);
+    setEditLayout(week.layout ?? '');
+    setEditNotes(week.notes ?? '');
+  };
+
+  const handleSaveWeek = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editingWeek || !activeSeries) return;
+    onUpdateWeek(activeSeries.id, editingWeek.week, {
+      trackId: editTrackId,
+      startDate: editDate,
+      layout: editLayout.trim() || undefined,
+      notes: editNotes.trim() || undefined,
+    });
+    setEditingWeek(null);
+  };
+
+  const handleCreateSeries = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!newSeriesName.trim()) return;
+    const defaultTrackIds = tracks.slice(0, 12).map((t) => t.id);
+    const baseDate = new Date(2026, 11, 15);
+    const weeks: ScheduleWeek[] = Array.from({ length: 12 }, (_, idx) => {
+      const d = new Date(baseDate);
+      d.setDate(d.getDate() + idx * 7);
+      return {
+        week: idx + 1,
+        startDate: d.toISOString().slice(0, 10),
+        trackId: defaultTrackIds[idx] ?? '',
+        layout: '',
+      };
+    });
+    const credit = newSeriesLicense === 'A' || newSeriesLicense === 'B' ? 7 : 4;
+    const created: RacingSeries = {
+      id: `ser-${Date.now()}`,
+      name: newSeriesName.trim(),
+      shortName: newSeriesShort.trim() || newSeriesName.trim().slice(0, 18),
+      license: newSeriesLicense,
+      category: 'Road',
+      participationCredit: credit,
+      carIds: newSeriesCarId ? [newSeriesCarId] : [],
+      weeks,
+    };
+    onAddSeries(created);
+    onSelectSeries(created.id);
+    setShowAddSeries(false);
+    setNewSeriesName('');
+    setNewSeriesShort('');
+  };
+
+  const addSeriesModal = showAddSeries ? (
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="add-series-title"
+    >
+      <div className="w-full max-w-md rounded-xl bg-white dark:bg-[#131822] border border-slate-200 dark:border-slate-800 p-6 shadow-xl">
+        <div className="flex items-center justify-between pb-4 border-b border-slate-100 dark:border-slate-800">
+          <h3
+            id="add-series-title"
+            className="font-display text-2xl font-bold text-slate-900 dark:text-white"
+          >
+            Añadir nueva serie de 12 semanas
+          </h3>
+          <button
+            type="button"
+            onClick={() => setShowAddSeries(false)}
+            className="p-1.5 rounded-md text-slate-400 hover:text-slate-900 dark:hover:text-white cursor-pointer"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+
+        <form onSubmit={handleCreateSeries} className="mt-4 space-y-4">
+          <div>
+            <label className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1.5">
+              Nombre completo de la serie
+            </label>
+            <input
+              type="text"
+              required
+              value={newSeriesName}
+              onChange={(e) => setNewSeriesName(e.target.value)}
+              placeholder="Ej. IMSA iRacing Series"
+              className="w-full px-3 py-2 text-sm rounded-lg bg-slate-50 dark:bg-[#0B0E14] border border-slate-200 dark:border-slate-800 text-slate-900 dark:text-white focus:outline-none focus:border-[#E12D39]"
+            />
+          </div>
+
+          <div className="grid grid-cols-2 gap-3">
+            <div>
+              <label className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1.5">
+                Nombre corto (pestaña)
+              </label>
+              <input
+                type="text"
+                value={newSeriesShort}
+                onChange={(e) => setNewSeriesShort(e.target.value)}
+                placeholder="Ej. IMSA"
+                className="w-full px-3 py-2 text-sm rounded-lg bg-slate-50 dark:bg-[#0B0E14] border border-slate-200 dark:border-slate-800 text-slate-900 dark:text-white focus:outline-none focus:border-[#E12D39]"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1.5">
+                Licencia
+              </label>
+              <select
+                value={newSeriesLicense}
+                onChange={(e) =>
+                  setNewSeriesLicense(e.target.value as 'R' | 'D' | 'C' | 'B' | 'A')
+                }
+                className="w-full px-3 py-2 text-sm rounded-lg bg-slate-50 dark:bg-[#0B0E14] border border-slate-200 dark:border-slate-800 text-slate-900 dark:text-white focus:outline-none focus:border-[#E12D39]"
+              >
+                <option value="R">Rookie (R)</option>
+                <option value="D">Clase D ($4 crédito)</option>
+                <option value="C">Clase C ($4 crédito)</option>
+                <option value="B">Clase B ($7 crédito)</option>
+                <option value="A">Clase A ($7 crédito)</option>
+              </select>
+            </div>
+          </div>
+
+          <div>
+            <label className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1.5">
+              Auto principal elegible (opcional)
+            </label>
+            <select
+              value={newSeriesCarId}
+              onChange={(e) => setNewSeriesCarId(e.target.value)}
+              className="w-full px-3 py-2 text-sm rounded-lg bg-slate-50 dark:bg-[#0B0E14] border border-slate-200 dark:border-slate-800 text-slate-900 dark:text-white focus:outline-none focus:border-[#E12D39]"
+            >
+              <option value="">
+                {cars.length === 0
+                  ? 'Sin autos aún (añádelos en Catálogo)'
+                  : 'Ninguno por ahora'}
+              </option>
+              {cars.map((car) => (
+                <option key={car.id} value={car.id}>
+                  {car.name}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div className="pt-2 flex items-center justify-end gap-2">
+            <button
+              type="button"
+              onClick={() => setShowAddSeries(false)}
+              className="px-4 py-2 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
+            >
+              Cancelar
+            </button>
+            <button
+              type="submit"
+              className="px-4 py-2 text-xs font-semibold rounded-lg bg-[#E12D39] text-white hover:bg-[#C81E2B] cursor-pointer"
+            >
+              Crear calendario
+            </button>
+          </div>
+        </form>
+      </div>
+    </div>
+  ) : null;
+
+  if (!activeSeries) {
+    return (
+      <div className="space-y-6">
+        <section className="relative overflow-hidden rounded-xl border border-slate-200 dark:border-slate-800 bg-[#0B0E14] min-h-[260px] flex items-end">
+          {!heroImgFailed ? (
+            <img
+              src={HERO_IMAGE}
+              alt="Automóvil GT3 saliendo del pit lane en circuito de resistencia"
+              referrerPolicy="no-referrer"
+              onError={() => setHeroImgFailed(true)}
+              className="absolute inset-0 w-full h-full object-cover object-center opacity-75"
+            />
+          ) : (
+            <div className="absolute inset-0 bg-gradient-to-br from-slate-900 via-[#151B26] to-[#2A1216]" />
+          )}
+          <div className="absolute inset-0 bg-gradient-to-r from-[#0B0E14]/95 via-[#0B0E14]/80 to-[#0B0E14]/35" />
+
+          <div className="relative z-10 w-full p-6 md:p-10 space-y-4 max-w-2xl">
+            <div className="flex flex-wrap items-center gap-2 text-xs text-slate-300 font-medium">
+              <span>{plan.seasonName}</span>
+              <span aria-hidden="true">·</span>
+              <span>Plantilla limpia</span>
+            </div>
+            <h1 className="font-display text-3xl sm:text-4xl lg:text-5xl font-bold tracking-tight text-white [text-wrap:balance] leading-[1.05]">
+              Organiza tu temporada de iRacing desde cero
+            </h1>
+            <p className="text-sm text-slate-300 leading-relaxed max-w-xl">
+              La página está limpia y lista para que cargues tus propios pilotos, circuitos, autos y calendarios de 12 semanas.
+            </p>
+            <div className="pt-1 flex flex-wrap items-center gap-3">
+              <button
+                type="button"
+                onClick={() => setShowAddSeries(true)}
+                className="inline-flex items-center gap-2 px-4 py-2.5 text-xs font-semibold rounded-lg bg-[#E12D39] text-white hover:bg-[#C81E2B] whitespace-nowrap shrink-0 transition-colors cursor-pointer"
+              >
+                <Plus className="w-4 h-4" aria-hidden="true" />
+                <span>Crear primera serie</span>
+              </button>
+            </div>
+          </div>
+        </section>
+
+        <section className="grid grid-cols-1 md:grid-cols-3 gap-4">
+          <div className="p-5 rounded-xl bg-white dark:bg-[#131822] border border-slate-200 dark:border-slate-800 space-y-1.5">
+            <p className="font-mono text-xs font-semibold text-[#E12D39]">01.</p>
+            <h2 className="font-semibold text-sm text-slate-900 dark:text-white">
+              Añade tus pilotos y monedas
+            </h2>
+            <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
+              Ve a <strong>Pilotos y Compras</strong> para agregar a cada amigo con su moneda local y tasa de cambio o impuestos.
+            </p>
+          </div>
+
+          <div className="p-5 rounded-xl bg-white dark:bg-[#131822] border border-slate-200 dark:border-slate-800 space-y-1.5">
+            <p className="font-mono text-xs font-semibold text-[#E12D39]">02.</p>
+            <h2 className="font-semibold text-sm text-slate-900 dark:text-white">
+              Carga circuitos y autos
+            </h2>
+            <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
+              En <strong>Catálogo</strong> agrega las pistas y coches que necesiten, con sus precios oficiales en USD o marcados como base gratuitos.
+            </p>
+          </div>
+
+          <div className="p-5 rounded-xl bg-white dark:bg-[#131822] border border-slate-200 dark:border-slate-800 space-y-1.5">
+            <p className="font-mono text-xs font-semibold text-[#E12D39]">03.</p>
+            <h2 className="font-semibold text-sm text-slate-900 dark:text-white">
+              Crea tus series y sube a GitHub
+            </h2>
+            <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
+              Crea el calendario de 12 semanas, asigna cada pista y exporta <code className="font-mono">season-plan.json</code> desde <strong>GitHub y Equipo</strong>.
+            </p>
+          </div>
+        </section>
+
+        {addSeriesModal}
+      </div>
+    );
+  }
+
+  return (
+    <div className="space-y-6">
+      {/* Cinematic Season Hero Banner */}
+      <section className="relative overflow-hidden rounded-xl border border-slate-200 dark:border-slate-800 bg-[#0B0E14] min-h-[210px] flex items-end">
+        {!heroImgFailed ? (
+          <img
+            src={HERO_IMAGE}
+            alt="Automóvil GT3 saliendo del pit lane en circuito de resistencia"
+            referrerPolicy="no-referrer"
+            onError={() => setHeroImgFailed(true)}
+            className="absolute inset-0 w-full h-full object-cover object-center opacity-80"
+          />
+        ) : (
+          <div className="absolute inset-0 bg-gradient-to-br from-slate-900 via-[#151B26] to-[#2A1216]" />
+        )}
+        <div className="absolute inset-0 bg-gradient-to-r from-[#0B0E14]/95 via-[#0B0E14]/75 to-[#0B0E14]/25" />
+
+        <div className="relative z-10 w-full p-6 md:p-8 flex flex-col lg:flex-row lg:items-end justify-between gap-6">
+          <div className="space-y-2.5 max-w-2xl">
+            <div className="flex flex-wrap items-center gap-2 text-xs text-slate-300 font-medium">
+              <span>{plan.seasonName}</span>
+              <span aria-hidden="true">·</span>
+              <span>Licencia {activeSeries.license}</span>
+              <span aria-hidden="true">·</span>
+              <span>12 Semanas</span>
+              <span aria-hidden="true">·</span>
+              <span>
+                Crédito participación {formatOfficialUsd(activeSeries.participationCredit)}
+                {plan.currency !== 'USD'
+                  ? ` (≈ ${formatMoney(activeSeries.participationCredit, plan.currency, plan.customRates)})`
+                  : ''}{' '}
+                (8/12)
+              </span>
+            </div>
+            <h1 className="font-display text-3xl sm:text-4xl lg:text-5xl font-bold tracking-tight text-white [text-wrap:balance] leading-[1.05]">
+              {activeSeries.name}
+            </h1>
+            <p className="text-sm text-slate-300 max-w-xl leading-relaxed">
+              Haz clic en el estado de cualquier piloto para alternar entre{' '}
+              <span className="text-white font-medium">Falta</span>,{' '}
+              <span className="text-amber-300 font-medium">En carrito</span> y{' '}
+              <span className="text-emerald-300 font-medium">En garaje</span>. Los descuentos de iRacing y el mínimo de 8 semanas se recalculan al instante.
+            </p>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            {plan.series.map((ser) => {
+              const isSelected = ser.id === activeSeries.id;
+              return (
+                <button
+                  key={ser.id}
+                  type="button"
+                  onClick={() => onSelectSeries(ser.id)}
+                  className={`px-3.5 py-2 rounded-lg text-xs font-semibold whitespace-nowrap shrink-0 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#E12D39] ${
+                    isSelected
+                      ? 'bg-[#E12D39] text-white'
+                      : 'bg-white/10 text-slate-200 hover:bg-white/20 backdrop-blur-sm'
+                  }`}
+                >
+                  {ser.shortName}
+                </button>
+              );
+            })}
+            <button
+              type="button"
+              onClick={() => setShowAddSeries(true)}
+              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs font-medium text-slate-200 bg-white/10 hover:bg-white/20 backdrop-blur-sm whitespace-nowrap shrink-0 transition-colors cursor-pointer"
+            >
+              <Plus className="w-3.5 h-3.5" aria-hidden="true" />
+              <span>Nueva serie</span>
+            </button>
+          </div>
+        </div>
+      </section>
+
+      {/* 4-Column KPI Strip */}
+      <section className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+        <div className="p-4 rounded-xl bg-white dark:bg-[#131822] border border-slate-200 dark:border-slate-800">
+          <p className="text-xs text-slate-500 dark:text-slate-400">
+            Semanas con equipo completo
+          </p>
+          <p className="mt-1.5 font-mono tabular-nums text-2xl font-semibold text-slate-900 dark:text-white">
+            {fullTeamWeeksCount}{' '}
+            <span className="text-sm font-normal text-slate-400">/ 12</span>
+          </p>
+          <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
+            {includePlannedInReadiness ? 'Incluyendo carrito' : 'Solo contenido en garaje'}
+          </p>
+        </div>
+
+        <div className="p-4 rounded-xl bg-white dark:bg-[#131822] border border-slate-200 dark:border-slate-800">
+          <p className="text-xs text-slate-500 dark:text-slate-400">
+            Total en carritos del equipo
+          </p>
+          <p className="mt-1.5 font-mono tabular-nums text-2xl font-semibold text-slate-900 dark:text-white">
+            {formatOfficialUsd(totalTeamPlannedSpend)}
+          </p>
+          <p className="mt-1 text-xs text-emerald-700 dark:text-emerald-400 tabular-nums">
+            {plan.currency !== 'USD'
+              ? `≈ ${formatMoney(totalTeamPlannedSpend, plan.currency, plan.customRates)} · `
+              : ''}
+            Ahorro: {formatOfficialUsd(totalTeamDiscountSaved)}
+          </p>
+        </div>
+
+        <div className="p-4 rounded-xl bg-white dark:bg-[#131822] border border-slate-200 dark:border-slate-800">
+          <p className="text-xs text-slate-500 dark:text-slate-400">
+            Pilotos con meta 8/12 semanas
+          </p>
+          <p className="mt-1.5 font-mono tabular-nums text-2xl font-semibold text-slate-900 dark:text-white">
+            {driversHittingCredit}{' '}
+            <span className="text-sm font-normal text-slate-400">
+              / {plan.drivers.length}
+            </span>
+          </p>
+          <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
+            Requisito para créditos de iRacing
+          </p>
+        </div>
+
+        <div className="p-4 rounded-xl bg-white dark:bg-[#131822] border border-slate-200 dark:border-slate-800">
+          <p className="text-xs text-slate-500 dark:text-slate-400">
+            Circuitos base gratuitos
+          </p>
+          <p className="mt-1.5 font-mono tabular-nums text-2xl font-semibold text-slate-900 dark:text-white">
+            {
+              activeSeries.weeks.filter((w) => {
+                const t = plan.catalog.find((c) => c.id === w.trackId);
+                return t?.isBase;
+              }).length
+            }{' '}
+            <span className="text-sm font-normal text-slate-400">semanas</span>
+          </p>
+          <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
+            Disponibles sin costo adicional
+          </p>
+        </div>
+      </section>
+
+      {/* Eligible Cars Strip for Active Series */}
+      {seriesCars.length > 0 && (
+        <section className="rounded-xl bg-white dark:bg-[#131822] border border-slate-200 dark:border-slate-800 p-5">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-4 border-b border-slate-100 dark:border-slate-800/80">
+            <div className="flex items-center gap-2">
+              <Car className="w-4 h-4 text-[#E12D39] shrink-0" aria-hidden="true" />
+              <h2 className="font-display text-lg font-bold tracking-tight text-slate-900 dark:text-white">
+                Autos elegibles para {activeSeries.shortName}
+              </h2>
+            </div>
+            <p className="text-xs text-slate-500 dark:text-slate-400">
+              Basta con tener 1 auto de la lista para correr las 12 semanas
+            </p>
+          </div>
+
+          <div className="mt-4 overflow-x-auto">
+            <table className="w-full text-left border-collapse">
+              <thead>
+                <tr className="text-xs text-slate-500 dark:text-slate-400 border-b border-slate-100 dark:border-slate-800/80">
+                  <th className="py-2 pr-4 font-medium">Modelo</th>
+                  <th className="py-2 px-3 font-medium text-right">Precio</th>
+                  {plan.drivers.map((drv) => (
+                    <th key={drv.id} className="py-2 px-3 font-medium text-center">
+                      <span className="inline-flex items-center gap-1.5 whitespace-nowrap">
+                        <span
+                          className="w-5 h-5 rounded-full text-[10px] font-bold text-white inline-flex items-center justify-center shrink-0"
+                          style={{ backgroundColor: drv.color }}
+                        >
+                          {drv.name.slice(0, 1).toUpperCase()}
+                        </span>
+                        <span>{drv.name}</span>
+                      </span>
+                    </th>
+                  ))}
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100 dark:divide-slate-800/60">
+                {seriesCars.map((car) => (
+                  <tr
+                    key={car.id}
+                    className="hover:bg-slate-50/70 dark:hover:bg-slate-800/30 transition-colors"
+                  >
+                    <td className="py-2.5 pr-4">
+                      <div className="font-medium text-sm text-slate-900 dark:text-slate-100">
+                        {car.name}
+                      </div>
+                    </td>
+                    <td className="py-2.5 px-3 text-right font-mono tabular-nums text-xs text-slate-600 dark:text-slate-300 whitespace-nowrap">
+                      {car.isBase ? (
+                        'Base'
+                      ) : (
+                        <div>
+                          <div className="font-semibold text-slate-900 dark:text-slate-100">
+                            {formatOfficialUsd(car.price)}
+                          </div>
+                          {plan.currency !== 'USD' && (
+                            <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                              ≈ {formatMoney(car.price, plan.currency, plan.customRates)}
+                            </div>
+                          )}
+                        </div>
+                      )}
+                    </td>
+                    {plan.drivers.map((drv) => {
+                      const status = getItemStatus(plan, drv.id, car);
+                      return (
+                        <td key={drv.id} className="py-2.5 px-3 text-center">
+                          <StatusButton
+                            status={status}
+                            isBase={car.isBase}
+                            compact
+                            onClick={() => onCycleOwnership(drv.id, car.id)}
+                          />
+                        </td>
+                      );
+                    })}
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </section>
+      )}
+
+      {/* Workspace Filter & View Controls */}
+      <section className="flex flex-col xl:flex-row xl:items-center justify-between gap-4">
+        <div className="flex flex-wrap items-center gap-3">
+          {/* Search */}
+          <div className="relative min-w-[220px] flex-1 sm:flex-initial">
+            <Search
+              className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none"
+              aria-hidden="true"
+            />
+            <input
+              type="text"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              placeholder="Buscar circuito o semana..."
+              className="w-full pl-9 pr-3 py-2 text-sm rounded-lg bg-white dark:bg-[#131822] border border-slate-200 dark:border-slate-800 text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:border-[#E12D39]"
+            />
+          </div>
+
+          {/* Readiness Filter Segmented Control */}
+          <div
+            className="inline-flex items-center p-1 rounded-lg bg-slate-200/70 dark:bg-slate-800/80"
+            role="group"
+            aria-label="Filtrar por estado"
+          >
+            {(
+              [
+                { id: 'all', label: 'Todas (12)' },
+                { id: 'missing', label: 'Faltan compras' },
+                { id: 'ready', label: 'Equipo listo' },
+              ] as const
+            ).map((opt) => (
+              <button
+                key={opt.id}
+                type="button"
+                onClick={() => setReadinessFilter(opt.id)}
+                className={`px-3 py-1.5 text-xs font-medium rounded-md whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
+                  readinessFilter === opt.id
+                    ? 'bg-white dark:bg-[#131822] text-slate-900 dark:text-white shadow-xs'
+                    : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+                }`}
+              >
+                {opt.label}
+              </button>
+            ))}
+          </div>
+
+          {/* Driver Focus Select */}
+          <select
+            aria-label="Filtrar por piloto"
+            value={focusDriverId}
+            onChange={(e) => setFocusDriverId(e.target.value)}
+            className="px-3 py-2 text-xs font-medium rounded-lg bg-white dark:bg-[#131822] border border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-200 focus:outline-none focus:border-[#E12D39] cursor-pointer"
+          >
+            <option value="all">Todos los pilotos ({plan.drivers.length})</option>
+            {plan.drivers.map((d) => (
+              <option key={d.id} value={d.id}>
+                Solo {d.name}
+              </option>
+            ))}
+          </select>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-3">
+          <label className="inline-flex items-center gap-2 text-xs text-slate-600 dark:text-slate-400 cursor-pointer select-none">
+            <input
+              type="checkbox"
+              checked={includePlannedInReadiness}
+              onChange={(e) => setIncludePlannedInReadiness(e.target.checked)}
+              className="rounded border-slate-300 dark:border-slate-700 text-[#E12D39] focus:ring-[#E12D39]"
+            />
+            <span>Contar "En carrito" como listos</span>
+          </label>
+
+          {/* View Mode Switcher */}
+          <div className="inline-flex items-center p-1 rounded-lg bg-slate-200/70 dark:bg-slate-800/80">
+            <button
+              type="button"
+              onClick={() => setViewMode('grid')}
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
+                viewMode === 'grid'
+                  ? 'bg-white dark:bg-[#131822] text-slate-900 dark:text-white shadow-xs'
+                  : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+              }`}
+            >
+              <LayoutGrid className="w-3.5 h-3.5" aria-hidden="true" />
+              <span>Tarjetas</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setViewMode('matrix')}
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
+                viewMode === 'matrix'
+                  ? 'bg-white dark:bg-[#131822] text-slate-900 dark:text-white shadow-xs'
+                  : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+              }`}
+            >
+              <Table2 className="w-3.5 h-3.5" aria-hidden="true" />
+              <span>Matriz</span>
+            </button>
+          </div>
+        </div>
+      </section>
+
+      {/* Empty Search State */}
+      {filteredWeeks.length === 0 ? (
+        <div className="p-12 text-center rounded-xl bg-white dark:bg-[#131822] border border-slate-200 dark:border-slate-800">
+          <CalendarDays
+            className="w-8 h-8 text-slate-400 mx-auto mb-3"
+            aria-hidden="true"
+          />
+          <h3 className="font-display text-xl font-bold text-slate-900 dark:text-white">
+            Sin semanas que coincidan con el filtro
+          </h3>
+          <p className="mt-1 text-sm text-slate-500 dark:text-slate-400">
+            Prueba cambiando el estado o limpiando la búsqueda.
+          </p>
+          <button
+            type="button"
+            onClick={() => {
+              setReadinessFilter('all');
+              setFocusDriverId('all');
+              setSearchQuery('');
+            }}
+            className="mt-4 px-4 py-2 text-xs font-semibold rounded-lg bg-[#E12D39] text-white hover:bg-[#C81E2B] transition-colors cursor-pointer"
+          >
+            Mostrar las 12 semanas
+          </button>
+        </div>
+      ) : viewMode === 'grid' ? (
+        /* 12-Week Cards Grid */
+        <section className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
+          {filteredWeeks.map((week) => {
+            const track = plan.catalog.find((c) => c.id === week.trackId);
+            const displayedDrivers =
+              focusDriverId === 'all'
+                ? plan.drivers
+                : plan.drivers.filter((d) => d.id === focusDriverId);
+
+            const readyCount = plan.drivers.filter(
+              (d) =>
+                isDriverReadyForWeek(
+                  plan,
+                  d.id,
+                  activeSeries,
+                  week.trackId,
+                  includePlannedInReadiness
+                ).ready
+            ).length;
+            const allReady = readyCount === plan.drivers.length && plan.drivers.length > 0;
+            const readinessPct =
+              plan.drivers.length > 0
+                ? Math.round((readyCount / plan.drivers.length) * 100)
+                : 0;
+
+            return (
+              <article
+                key={week.week}
+                className="rounded-xl bg-white dark:bg-[#131822] border border-slate-200 dark:border-slate-800 p-5 flex flex-col justify-between gap-4 transition-colors hover:border-slate-300 dark:hover:border-slate-700"
+              >
+                <div>
+                  {/* Quiet Unboxed Metadata Header */}
+                  <div className="flex items-start justify-between gap-3">
+                    <div className="flex items-center flex-wrap gap-1.5 text-xs text-slate-500 dark:text-slate-400">
+                      <span className="font-mono font-semibold text-slate-900 dark:text-slate-100 tabular-nums">
+                        S{String(week.week).padStart(2, '0')}
+                      </span>
+                      <span aria-hidden="true">·</span>
+                      <span className="tabular-nums">{formatShortDate(week.startDate)}</span>
+                      {track?.country && (
+                        <>
+                          <span aria-hidden="true">·</span>
+                          <span>{track.country}</span>
+                        </>
+                      )}
+                      <span aria-hidden="true">·</span>
+                      <span className="font-mono tabular-nums">
+                        {!track ? (
+                          'Sin asignar'
+                        ) : track.isBase ? (
+                          'Incluido'
+                        ) : (
+                          <>
+                            <span className="text-slate-700 dark:text-slate-200 font-medium">
+                              {formatOfficialUsd(track.price)}
+                            </span>
+                            {(() => {
+                              const focused =
+                                focusDriverId !== 'all'
+                                  ? plan.drivers.find((d) => d.id === focusDriverId)
+                                  : undefined;
+                              const refCur = focused
+                                ? getDriverCurrency(focused, plan.currency)
+                                : plan.currency;
+                              if (refCur === 'USD') return null;
+                              const localStr = focused
+                                ? formatDriverLocalMoney(track.price, focused, plan)
+                                : formatMoney(track.price, plan.currency, plan.customRates);
+                              return (
+                                <span className="text-slate-500 dark:text-slate-400">
+                                  {' '}
+                                  ({localStr})
+                                </span>
+                              );
+                            })()}
+                          </>
+                        )}
+                      </span>
+                    </div>
+
+                    <button
+                      type="button"
+                      onClick={() => openEditWeek(week)}
+                      title="Editar circuito, fecha o nota de esta semana"
+                      className="p-1.5 rounded-md text-slate-400 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer shrink-0"
+                    >
+                      <Pencil className="w-3.5 h-3.5" aria-hidden="true" />
+                    </button>
+                  </div>
+
+                  {/* Track Title & Layout */}
+                  <h3 className="mt-2 font-display text-xl font-bold tracking-tight text-slate-900 dark:text-white leading-snug">
+                    {track?.shortName ?? (week.trackId ? week.trackId : 'Sin circuito asignado')}
+                  </h3>
+                  <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5 truncate">
+                    {week.layout ? `${week.layout}` : track?.name ?? 'Pulsa el lápiz para asignar pista'}
+                    {week.notes ? ` · ${week.notes}` : ''}
+                  </p>
+
+                  {/* Team Readiness Bar */}
+                  <div className="mt-4 space-y-1.5">
+                    <div className="flex items-center justify-between text-xs">
+                      <span
+                        className={`font-medium ${
+                          allReady
+                            ? 'text-emerald-700 dark:text-emerald-400'
+                            : 'text-slate-600 dark:text-slate-300'
+                        }`}
+                      >
+                        {allReady
+                          ? 'Equipo completo'
+                          : `${readyCount} de ${plan.drivers.length} listos`}
+                      </span>
+                      <span className="font-mono tabular-nums text-slate-500 dark:text-slate-400">
+                        {readinessPct}%
+                      </span>
+                    </div>
+                    <div className="h-1.5 w-full rounded-full bg-slate-100 dark:bg-slate-800 overflow-hidden">
+                      <div
+                        className={`h-full rounded-full transition-all duration-200 ${
+                          allReady
+                            ? 'bg-emerald-600 dark:bg-emerald-500'
+                            : readinessPct >= 50
+                              ? 'bg-amber-500'
+                              : 'bg-[#E12D39]'
+                        }`}
+                        style={{ width: `${readinessPct}%` }}
+                      />
+                    </div>
+                  </div>
+                </div>
+
+                {/* Per-Driver Interactive Checklist */}
+                <div className="pt-3 border-t border-slate-100 dark:border-slate-800/80 divide-y divide-slate-100 dark:divide-slate-800/50">
+                  {displayedDrivers.map((drv) => {
+                    const status = track
+                      ? getItemStatus(plan, drv.id, track)
+                      : 'missing';
+                    const hasCar = hasEligibleCar(
+                      plan,
+                      drv.id,
+                      activeSeries,
+                      includePlannedInReadiness
+                    );
+
+                    return (
+                      <div
+                        key={drv.id}
+                        className="py-2 first:pt-0 last:pb-0 flex items-center justify-between gap-2"
+                      >
+                        <div className="flex items-center gap-2 min-w-0">
+                          <span
+                            className="w-6 h-6 rounded-full text-[11px] font-bold text-white inline-flex items-center justify-center shrink-0"
+                            style={{ backgroundColor: drv.color }}
+                          >
+                            {drv.name.slice(0, 1).toUpperCase()}
+                          </span>
+                          <div className="min-w-0">
+                            <span className="text-sm font-medium text-slate-800 dark:text-slate-200 truncate block">
+                              {drv.name}
+                            </span>
+                            {!hasCar && (
+                              <span className="inline-flex items-center gap-1 text-[11px] text-rose-600 dark:text-rose-400">
+                                <AlertCircle className="w-3 h-3 shrink-0" aria-hidden="true" />
+                                <span>Sin auto de serie</span>
+                              </span>
+                            )}
+                          </div>
+                        </div>
+
+                        <StatusButton
+                          status={status}
+                          isBase={track?.isBase}
+                          compact
+                          onClick={() => track && onCycleOwnership(drv.id, track.id)}
+                        />
+                      </div>
+                    );
+                  })}
+                </div>
+              </article>
+            );
+          })}
+        </section>
+      ) : (
+        /* High-Density Comparison Matrix Table */
+        <section className="rounded-xl bg-white dark:bg-[#131822] border border-slate-200 dark:border-slate-800 overflow-hidden">
+          <div className="overflow-x-auto">
+            <table className="w-full text-left border-collapse">
+              <thead>
+                <tr className="border-b border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#0F141D] text-xs text-slate-500 dark:text-slate-400">
+                  <th className="py-3 pl-5 pr-3 font-medium whitespace-nowrap">Sem.</th>
+                  <th className="py-3 px-3 font-medium whitespace-nowrap">Inicio</th>
+                  <th className="py-3 px-3 font-medium">Circuito</th>
+                  <th className="py-3 px-3 font-medium text-right whitespace-nowrap">Precio</th>
+                  {plan.drivers.map((drv) => (
+                    <th key={drv.id} className="py-3 px-3 font-medium text-center whitespace-nowrap">
+                      <span className="inline-flex items-center gap-1.5">
+                        <span
+                          className="w-5 h-5 rounded-full text-[10px] font-bold text-white inline-flex items-center justify-center shrink-0"
+                          style={{ backgroundColor: drv.color }}
+                        >
+                          {drv.name.slice(0, 1).toUpperCase()}
+                        </span>
+                        <span>{drv.name}</span>
+                      </span>
+                    </th>
+                  ))}
+                  <th className="py-3 px-3 font-medium text-right whitespace-nowrap">Listos</th>
+                  <th className="py-3 pl-2 pr-5 font-medium text-right whitespace-nowrap">Editar</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100 dark:divide-slate-800/70 text-sm">
+                {filteredWeeks.map((week) => {
+                  const track = plan.catalog.find((c) => c.id === week.trackId);
+                  const readyCount = plan.drivers.filter(
+                    (d) =>
+                      isDriverReadyForWeek(
+                        plan,
+                        d.id,
+                        activeSeries,
+                        week.trackId,
+                        includePlannedInReadiness
+                      ).ready
+                  ).length;
+                  const allReady = readyCount === plan.drivers.length && plan.drivers.length > 0;
+
+                  return (
+                    <tr
+                      key={week.week}
+                      className="hover:bg-slate-50/80 dark:hover:bg-slate-800/30 transition-colors"
+                    >
+                      <td className="py-3 pl-5 pr-3 font-mono tabular-nums font-semibold text-xs text-slate-900 dark:text-slate-100 whitespace-nowrap">
+                        S{String(week.week).padStart(2, '0')}
+                      </td>
+                      <td className="py-3 px-3 font-mono tabular-nums text-xs text-slate-500 dark:text-slate-400 whitespace-nowrap">
+                        {formatShortDate(week.startDate)}
+                      </td>
+                      <td className="py-3 px-3">
+                        <div className="font-medium text-slate-900 dark:text-slate-100">
+                          {track?.shortName ?? (week.trackId ? week.trackId : 'Sin circuito asignado')}
+                        </div>
+                        <div className="text-xs text-slate-500 dark:text-slate-400">
+                          {week.layout ?? track?.country ?? 'Configuración estándar'}
+                        </div>
+                      </td>
+                      <td className="py-3 px-3 text-right font-mono tabular-nums text-xs text-slate-600 dark:text-slate-300 whitespace-nowrap">
+                        {!track ? (
+                          '—'
+                        ) : track.isBase ? (
+                          'Base'
+                        ) : (
+                          <div>
+                            <div className="font-semibold text-slate-900 dark:text-slate-100">
+                              {formatOfficialUsd(track.price)}
+                            </div>
+                            {(() => {
+                              const focused =
+                                focusDriverId !== 'all'
+                                  ? plan.drivers.find((d) => d.id === focusDriverId)
+                                  : undefined;
+                              const refCur = focused
+                                ? getDriverCurrency(focused, plan.currency)
+                                : plan.currency;
+                              if (refCur === 'USD') return null;
+                              const localStr = focused
+                                ? formatDriverLocalMoney(track.price, focused, plan)
+                                : formatMoney(track.price, plan.currency, plan.customRates);
+                              return (
+                                <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                                  ≈ {localStr}
+                                </div>
+                              );
+                            })()}
+                          </div>
+                        )}
+                      </td>
+                      {plan.drivers.map((drv) => {
+                        const status = track
+                          ? getItemStatus(plan, drv.id, track)
+                          : 'missing';
+                        return (
+                          <td key={drv.id} className="py-3 px-3 text-center">
+                            <StatusButton
+                              status={status}
+                              isBase={track?.isBase}
+                              compact
+                              onClick={() => track && onCycleOwnership(drv.id, track.id)}
+                            />
+                          </td>
+                        );
+                      })}
+                      <td className="py-3 px-3 text-right font-mono tabular-nums text-xs whitespace-nowrap">
+                        <span
+                          className={
+                            allReady
+                              ? 'font-semibold text-emerald-700 dark:text-emerald-400'
+                              : 'text-slate-600 dark:text-slate-300'
+                          }
+                        >
+                          {readyCount}/{plan.drivers.length}
+                        </span>
+                      </td>
+                      <td className="py-3 pl-2 pr-5 text-right">
+                        <button
+                          type="button"
+                          onClick={() => openEditWeek(week)}
+                          className="p-1.5 rounded-md text-slate-400 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer"
+                          title="Editar semana"
+                        >
+                          <Pencil className="w-3.5 h-3.5" aria-hidden="true" />
+                        </button>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        </section>
+      )}
+
+      {/* Edit Week Modal */}
+      {editingWeek && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="edit-week-title"
+        >
+          <div className="w-full max-w-md rounded-xl bg-white dark:bg-[#131822] border border-slate-200 dark:border-slate-800 p-6 shadow-xl">
+            <div className="flex items-center justify-between pb-4 border-b border-slate-100 dark:border-slate-800">
+              <h3
+                id="edit-week-title"
+                className="font-display text-2xl font-bold text-slate-900 dark:text-white"
+              >
+                Editar Semana {String(editingWeek.week).padStart(2, '0')}
+              </h3>
+              <button
+                type="button"
+                onClick={() => setEditingWeek(null)}
+                className="p-1.5 rounded-md text-slate-400 hover:text-slate-900 dark:hover:text-white cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <form onSubmit={handleSaveWeek} className="mt-4 space-y-4">
+              <div>
+                <label className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1.5">
+                  Circuito
+                </label>
+                <select
+                  value={editTrackId}
+                  onChange={(e) => setEditTrackId(e.target.value)}
+                  className="w-full px-3 py-2 text-sm rounded-lg bg-slate-50 dark:bg-[#0B0E14] border border-slate-200 dark:border-slate-800 text-slate-900 dark:text-white focus:outline-none focus:border-[#E12D39]"
+                >
+                  <option value="">
+                    {tracks.length === 0
+                      ? 'Sin circuitos aún (añádelos en Catálogo)'
+                      : 'Sin circuito asignado'}
+                  </option>
+                  {tracks.map((t) => (
+                    <option key={t.id} value={t.id}>
+                      {t.shortName} ({t.isBase ? 'Base' : formatOfficialUsd(t.price)})
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1.5">
+                    Fecha de inicio
+                  </label>
+                  <input
+                    type="date"
+                    value={editDate}
+                    onChange={(e) => setEditDate(e.target.value)}
+                    className="w-full px-3 py-2 text-sm rounded-lg bg-slate-50 dark:bg-[#0B0E14] border border-slate-200 dark:border-slate-800 text-slate-900 dark:text-white focus:outline-none focus:border-[#E12D39]"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1.5">
+                    Configuración / Layout
+                  </label>
+                  <input
+                    type="text"
+                    value={editLayout}
+                    onChange={(e) => setEditLayout(e.target.value)}
+                    placeholder="Ej. Grand Prix"
+                    className="w-full px-3 py-2 text-sm rounded-lg bg-slate-50 dark:bg-[#0B0E14] border border-slate-200 dark:border-slate-800 text-slate-900 dark:text-white focus:outline-none focus:border-[#E12D39]"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1.5">
+                  Nota del equipo (opcional)
+                </label>
+                <input
+                  type="text"
+                  value={editNotes}
+                  onChange={(e) => setEditNotes(e.target.value)}
+                  placeholder="Ej. Corremos el sábado a las 21:00"
+                  className="w-full px-3 py-2 text-sm rounded-lg bg-slate-50 dark:bg-[#0B0E14] border border-slate-200 dark:border-slate-800 text-slate-900 dark:text-white focus:outline-none focus:border-[#E12D39]"
+                />
+              </div>
+
+              <div className="pt-2 flex items-center justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setEditingWeek(null)}
+                  className="px-4 py-2 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="submit"
+                  className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold rounded-lg bg-[#E12D39] text-white hover:bg-[#C81E2B] cursor-pointer"
+                >
+                  <Check className="w-3.5 h-3.5" />
+                  <span>Guardar cambios</span>
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Add Series Modal */}
+      {addSeriesModal}
+    </div>
+  );
+};
