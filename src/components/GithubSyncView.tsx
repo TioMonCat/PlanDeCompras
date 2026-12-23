@@ -18,6 +18,7 @@ import {
   generateDiscordMarkdown,
   getEffectiveRate,
 } from '../utils/calculations';
+import garagePitwallOpsImg from '../assets/images/garage_pitwall_ops_1797993333259.jpg';
 
 interface GithubSyncViewProps {
   plan: SeasonPlan;
@@ -27,7 +28,7 @@ interface GithubSyncViewProps {
   onResetDefault: () => void;
 }
 
-const OPS_IMAGE = '/src/assets/images/garage_pitwall_ops_1797993333259.jpg';
+const OPS_IMAGE = garagePitwallOpsImg;
 
 function normalizeGithubRawUrl(input: string): string {
   const trimmed = input.trim();

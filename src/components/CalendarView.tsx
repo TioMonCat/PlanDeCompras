@@ -29,6 +29,7 @@ import {
   isDriverReadyForWeek,
 } from '../utils/calculations';
 import { StatusButton } from './StatusButton';
+import heroPitwallTrackImg from '../assets/images/hero_pitwall_track_1797993333342.jpg';
 
 interface CalendarViewProps {
   plan: SeasonPlan;
@@ -39,7 +40,7 @@ interface CalendarViewProps {
   onAddSeries: (series: RacingSeries) => void;
 }
 
-const HERO_IMAGE = '/src/assets/images/hero_pitwall_track_1797993333342.jpg';
+const HERO_IMAGE = heroPitwallTrackImg;
 
 export const CalendarView: React.FC<CalendarViewProps> = ({
   plan,
