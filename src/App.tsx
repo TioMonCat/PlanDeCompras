@@ -1,4 +1,5 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { onAuthStateChanged, User } from 'firebase/auth';
 import {
   CalendarDays,
   Users,
@@ -11,6 +12,8 @@ import {
   Check,
   Menu,
   X,
+  LogOut,
+  Cloud,
 } from 'lucide-react';
 import {
   ContentItem,
@@ -23,20 +26,33 @@ import {
 import { DEFAULT_SEASON_PLAN } from './data/defaultSeasonPlan';
 import {
   computeDriverSummary,
-  decodePlanFromHash,
-  encodePlanToHash,
   formatDriverLocalMoney,
   formatOfficialUsd,
   getDriverCurrency,
 } from './utils/calculations';
+import { auth, signInWithGoogle, signOutUser } from './firebase';
+import {
+  clearTeamData,
+  deleteDriver,
+  ensureTeamDocument,
+  getActiveTeamId,
+  importPlanIntoFirestore,
+  saveTeamMeta,
+  subscribeToTeam,
+  TeamMetaSnapshot,
+  upsertCatalogItem,
+  upsertDriver,
+  upsertOwnership,
+  upsertSeries,
+} from './services/firestoreSync';
 import { CalendarView } from './components/CalendarView';
 import { DriversView } from './components/DriversView';
 import { CatalogView } from './components/CatalogView';
 import { GithubSyncView } from './components/GithubSyncView';
+import heroPitwallTrackImg from './assets/images/hero_pitwall_track_1797993333342.jpg';
 
 type TabId = 'calendar' | 'drivers' | 'catalog' | 'github';
 
-const STORAGE_KEY = 'apexplan_iracing_v2';
 const THEME_KEY = 'apexplan_theme_v1';
 
 const NEXT_STATUS: Record<OwnershipStatus, OwnershipStatus> = {
@@ -45,55 +61,43 @@ const NEXT_STATUS: Record<OwnershipStatus, OwnershipStatus> = {
   owned: 'missing',
 };
 
-function loadInitialPlan(): { plan: SeasonPlan; fromHash: boolean } {
-  if (typeof window !== 'undefined') {
-    const hash = window.location.hash;
-    if (hash.startsWith('#plan=')) {
-      const decoded = decodePlanFromHash(hash.slice('#plan='.length));
-      if (decoded) {
-        return { plan: decoded, fromHash: true };
-      }
-    }
-    try {
-      const saved = window.localStorage.getItem(STORAGE_KEY);
-      if (saved) {
-        const parsed = JSON.parse(saved) as SeasonPlan;
-        if (parsed && Array.isArray(parsed.drivers) && Array.isArray(parsed.series)) {
-          return { plan: parsed, fromHash: false };
-        }
-      }
-    } catch {
-      // ignore corrupted local storage
-    }
-  }
-  return { plan: DEFAULT_SEASON_PLAN, fromHash: false };
-}
-
 export function App() {
-  const initial = useMemo(() => loadInitialPlan(), []);
-  const [plan, setPlan] = useState<SeasonPlan>(initial.plan);
+  const teamId = useMemo(() => getActiveTeamId(), []);
+  const [authReady, setAuthReady] = useState(false);
+  const [user, setUser] = useState<User | null>(null);
+  const [signingIn, setSigningIn] = useState(false);
+  const [authError, setAuthError] = useState<string | null>(null);
+  const [syncReady, setSyncReady] = useState(false);
+  const [heroImgFailed, setHeroImgFailed] = useState(false);
+
+  const [meta, setMeta] = useState<TeamMetaSnapshot | null>(null);
+  const [plan, setPlan] = useState<SeasonPlan>(DEFAULT_SEASON_PLAN);
   const [activeTab, setActiveTab] = useState<TabId>('calendar');
-  const [activeSeriesId, setActiveSeriesId] = useState<string>(
-    initial.plan.series[0]?.id ?? ''
-  );
+  const [activeSeriesId, setActiveSeriesId] = useState<string>('');
   const [darkMode, setDarkMode] = useState<boolean>(() => {
     if (typeof window === 'undefined') return false;
     const saved = window.localStorage.getItem(THEME_KEY);
-    if (saved) return saved === 'dark';
-    return false;
+    return saved === 'dark';
   });
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
-  const [sharedBannerVisible, setSharedBannerVisible] = useState(initial.fromHash);
+
+  // Debounce refs so typing never triggers rapid Firestore writes
+  const metaRef = useRef<TeamMetaSnapshot | null>(null);
+  const metaTimerRef = useRef<number | null>(null);
+  const pendingMetaPatchRef = useRef<Partial<SeasonPlan>>({});
+  const driverTimersRef = useRef<Record<string, number>>({});
+  const pendingDriverRef = useRef<Record<string, Driver>>({});
+
+  useEffect(() => {
+    metaRef.current = meta;
+  }, [meta]);
 
   // Sync dark mode class on <html>
   useEffect(() => {
     const root = document.documentElement;
-    if (darkMode) {
-      root.classList.add('dark');
-    } else {
-      root.classList.remove('dark');
-    }
+    if (darkMode) root.classList.add('dark');
+    else root.classList.remove('dark');
     try {
       window.localStorage.setItem(THEME_KEY, darkMode ? 'dark' : 'light');
     } catch {
@@ -101,41 +105,106 @@ export function App() {
     }
   }, [darkMode]);
 
-  // Try loading repo-committed season-plan.json if user has no local edits or hash link
+  // Auth Readiness Gate
   useEffect(() => {
-    if (initial.fromHash) return;
-    const hasLocal = Boolean(window.localStorage.getItem(STORAGE_KEY));
-    if (hasLocal) return;
+    const unsubscribe = onAuthStateChanged(auth, (currentUser) => {
+      setUser(currentUser);
+      setAuthReady(true);
+      if (!currentUser) {
+        setSyncReady(false);
+        setMeta(null);
+      }
+    });
+    return unsubscribe;
+  }, []);
 
-    fetch('./season-plan.json', { cache: 'no-store' })
-      .then((res) => (res.ok ? res.json() : null))
-      .then((data: SeasonPlan | null) => {
-        if (data && Array.isArray(data.drivers) && Array.isArray(data.series)) {
-          setPlan(data);
-          if (data.series[0]?.id) {
-            setActiveSeriesId(data.series[0].id);
-          }
-        }
-      })
-      .catch(() => {
-        // fallback cleanly to bundled DEFAULT_SEASON_PLAN
-      });
-  }, [initial.fromHash]);
-
-  // Persist edits locally
+  // Real-time Firestore subscriptions (only once auth is ready & signed in)
   useEffect(() => {
-    try {
-      window.localStorage.setItem(STORAGE_KEY, JSON.stringify(plan));
-    } catch {
-      // ignore quota errors
-    }
-  }, [plan]);
+    if (!authReady || !user) return;
+
+    let cancelled = false;
+    let unsub: (() => void) | null = null;
+
+    const startSync = async () => {
+      try {
+        await ensureTeamDocument(teamId, user.uid, user.displayName ?? user.email ?? '');
+        if (cancelled) return;
+        unsub = subscribeToTeam(teamId, {
+          onMeta: (nextMeta) => {
+            setMeta(nextMeta);
+            setPlan((prev) => ({
+              ...prev,
+              teamName: nextMeta.teamName,
+              seasonName: nextMeta.seasonName,
+              currency: nextMeta.currency,
+              customRates: nextMeta.customRates,
+              updatedBy: nextMeta.updatedBy,
+              updatedAt: nextMeta.updatedAt,
+            }));
+            setSyncReady(true);
+          },
+          onDrivers: (drivers) => {
+            setPlan((prev) => ({ ...prev, drivers }));
+          },
+          onCatalog: (catalog) => {
+            setPlan((prev) => ({ ...prev, catalog }));
+          },
+          onSeries: (series) => {
+            setPlan((prev) => ({ ...prev, series }));
+            setActiveSeriesId((current) => {
+              if (current && series.some((s) => s.id === current)) return current;
+              return series[0]?.id ?? '';
+            });
+          },
+          onOwnership: (ownership) => {
+            setPlan((prev) => ({ ...prev, ownership }));
+          },
+          onError: () => {
+            setToast('Error de sincronización con la nube');
+          },
+        });
+      } catch (err) {
+        console.error('Failed to connect Firestore room:', err);
+        setAuthError(
+          'No se pudo conectar con la base de datos en tiempo real. Verifica tu conexión o recarga la página.'
+        );
+      }
+    };
+
+    void startSync();
+
+    return () => {
+      cancelled = true;
+      if (unsub) unsub();
+    };
+  }, [authReady, user, teamId]);
 
   const showToast = (message: string) => {
     setToast(message);
     window.setTimeout(() => {
       setToast((prev) => (prev === message ? null : prev));
     }, 2600);
+  };
+
+  const handleGoogleLogin = async () => {
+    setSigningIn(true);
+    setAuthError(null);
+    try {
+      await signInWithGoogle();
+    } catch (error) {
+      console.error('Google sign-in error:', error);
+      setAuthError(
+        'No se pudo iniciar sesión con Google. Si estás en GitHub Pages, verifica que tu dominio esté autorizado en Firebase.'
+      );
+    } finally {
+      setSigningIn(false);
+    }
+  };
+
+  const handleLogout = async () => {
+    await signOutUser();
+    setPlan(DEFAULT_SEASON_PLAN);
+    setActiveSeriesId('');
   };
 
   const activeSeries =
@@ -146,26 +215,28 @@ export function App() {
     [plan, activeSeries]
   );
 
+  // --- Real-Time Firestore Mutations ---
   const handleCycleOwnership = (driverId: string, itemId: string) => {
+    if (!user) return;
     const item = plan.catalog.find((c) => c.id === itemId);
     if (!item || item.isBase) return;
 
-    setPlan((prev) => {
-      const driverMap = prev.ownership[driverId] ?? {};
-      const current: OwnershipStatus = driverMap[itemId] ?? 'missing';
-      const next = NEXT_STATUS[current];
-      return {
-        ...prev,
-        updatedAt: new Date().toISOString(),
-        ownership: {
-          ...prev.ownership,
-          [driverId]: {
-            ...driverMap,
-            [itemId]: next,
-          },
+    const current: OwnershipStatus = plan.ownership[driverId]?.[itemId] ?? 'missing';
+    const next = NEXT_STATUS[current];
+
+    // Optimistic update for zero-latency feel
+    setPlan((prev) => ({
+      ...prev,
+      ownership: {
+        ...prev.ownership,
+        [driverId]: {
+          ...(prev.ownership[driverId] ?? {}),
+          [itemId]: next,
         },
-      };
-    });
+      },
+    }));
+
+    void upsertOwnership(teamId, driverId, itemId, next, user.uid);
   };
 
   const handleSetOwnership = (
@@ -173,20 +244,18 @@ export function App() {
     itemId: string,
     status: OwnershipStatus
   ) => {
-    setPlan((prev) => {
-      const driverMap = prev.ownership[driverId] ?? {};
-      return {
-        ...prev,
-        updatedAt: new Date().toISOString(),
-        ownership: {
-          ...prev.ownership,
-          [driverId]: {
-            ...driverMap,
-            [itemId]: status,
-          },
+    if (!user) return;
+    setPlan((prev) => ({
+      ...prev,
+      ownership: {
+        ...prev.ownership,
+        [driverId]: {
+          ...(prev.ownership[driverId] ?? {}),
+          [itemId]: status,
         },
-      };
-    });
+      },
+    }));
+    void upsertOwnership(teamId, driverId, itemId, status, user.uid);
   };
 
   const handleUpdateWeek = (
@@ -194,112 +263,159 @@ export function App() {
     weekNum: number,
     updated: Partial<ScheduleWeek>
   ) => {
+    if (!user) return;
+    const target = plan.series.find((s) => s.id === seriesId);
+    if (!target) return;
+    const nextSeries: RacingSeries = {
+      ...target,
+      weeks: target.weeks.map((w) =>
+        w.week === weekNum ? { ...w, ...updated } : w
+      ),
+    };
     setPlan((prev) => ({
       ...prev,
-      updatedAt: new Date().toISOString(),
-      series: prev.series.map((s) =>
-        s.id !== seriesId
-          ? s
-          : {
-              ...s,
-              weeks: s.weeks.map((w) =>
-                w.week === weekNum ? { ...w, ...updated } : w
-              ),
-            }
-      ),
+      series: prev.series.map((s) => (s.id === seriesId ? nextSeries : s)),
     }));
-    showToast(`Semana ${String(weekNum).padStart(2, '0')} actualizada`);
+    void upsertSeries(teamId, nextSeries, user.uid);
+    showToast(`Semana ${String(weekNum).padStart(2, '0')} sincronizada`);
   };
 
   const handleAddSeries = (series: RacingSeries) => {
+    if (!user) return;
     setPlan((prev) => ({
       ...prev,
-      updatedAt: new Date().toISOString(),
       series: [...prev.series, series],
     }));
-    showToast(`Serie "${series.shortName}" añadida`);
+    void upsertSeries(teamId, series, user.uid);
+    showToast(`Serie "${series.shortName}" guardada en tiempo real`);
   };
 
   const handleAddDriver = (driver: Driver) => {
+    if (!user) return;
     setPlan((prev) => ({
       ...prev,
-      updatedAt: new Date().toISOString(),
       drivers: [...prev.drivers, driver],
-      ownership: {
-        ...prev.ownership,
-        [driver.id]: {},
-      },
     }));
-    showToast(`${driver.name} añadido al equipo`);
+    void upsertDriver(teamId, driver, user.uid);
+    showToast(`${driver.name} añadido para todo el equipo`);
   };
 
   const handleUpdateDriver = (driverId: string, patch: Partial<Driver>) => {
+    if (!user) return;
+    const existing =
+      pendingDriverRef.current[driverId] ??
+      plan.drivers.find((d) => d.id === driverId);
+    if (!existing) return;
+    const merged: Driver = { ...existing, ...patch };
+
     setPlan((prev) => ({
       ...prev,
-      updatedAt: new Date().toISOString(),
-      drivers: prev.drivers.map((d) =>
-        d.id === driverId ? { ...d, ...patch } : d
-      ),
+      drivers: prev.drivers.map((d) => (d.id === driverId ? merged : d)),
     }));
+
+    pendingDriverRef.current[driverId] = merged;
+    if (driverTimersRef.current[driverId]) {
+      window.clearTimeout(driverTimersRef.current[driverId]);
+    }
+    driverTimersRef.current[driverId] = window.setTimeout(() => {
+      const latest = pendingDriverRef.current[driverId];
+      if (latest) {
+        void upsertDriver(teamId, latest, user.uid);
+        delete pendingDriverRef.current[driverId];
+      }
+    }, 650);
   };
 
   const handleRemoveDriver = (driverId: string) => {
+    if (!user) return;
     setPlan((prev) => {
-      const nextOwnership = { ...prev.ownership };
-      delete nextOwnership[driverId];
+      const nextOwn = { ...prev.ownership };
+      delete nextOwn[driverId];
       return {
         ...prev,
-        updatedAt: new Date().toISOString(),
         drivers: prev.drivers.filter((d) => d.id !== driverId),
-        ownership: nextOwnership,
+        ownership: nextOwn,
       };
     });
-    showToast('Piloto eliminado del equipo');
+    void deleteDriver(teamId, driverId);
+    showToast('Piloto eliminado');
   };
 
   const handleAddCatalogItem = (item: ContentItem) => {
+    if (!user) return;
     setPlan((prev) => ({
       ...prev,
-      updatedAt: new Date().toISOString(),
       catalog: [item, ...prev.catalog],
     }));
-    showToast(`"${item.shortName}" añadido al catálogo`);
+    void upsertCatalogItem(teamId, item, user.uid);
+    showToast(`"${item.shortName}" guardado en tiempo real`);
   };
 
-  const handleReplacePlan = (nextPlan: SeasonPlan) => {
+  const handleReplacePlan = async (nextPlan: SeasonPlan) => {
+    if (!user || !meta) return;
     setPlan(nextPlan);
-    if (nextPlan.series[0]?.id) {
-      setActiveSeriesId(nextPlan.series[0].id);
-    }
-    showToast('Plan sincronizado correctamente');
+    if (nextPlan.series[0]?.id) setActiveSeriesId(nextPlan.series[0].id);
+    await importPlanIntoFirestore(teamId, meta, nextPlan, user.uid);
+    showToast('Plan importado y sincronizado para todos');
   };
 
   const handleUpdatePlanMeta = (patch: Partial<SeasonPlan>) => {
-    setPlan((prev) => ({
-      ...prev,
-      ...patch,
-      updatedAt: new Date().toISOString(),
-    }));
+    if (!user || !metaRef.current) return;
+    setPlan((prev) => ({ ...prev, ...patch }));
+    pendingMetaPatchRef.current = { ...pendingMetaPatchRef.current, ...patch };
+    if (metaTimerRef.current) {
+      window.clearTimeout(metaTimerRef.current);
+    }
+    metaTimerRef.current = window.setTimeout(() => {
+      const latestMeta = metaRef.current;
+      const toSave = pendingMetaPatchRef.current;
+      pendingMetaPatchRef.current = {};
+      if (!latestMeta) return;
+      void saveTeamMeta(
+        teamId,
+        latestMeta,
+        {
+          teamName: toSave.teamName,
+          seasonName: toSave.seasonName,
+          currency: toSave.currency,
+          customRates: toSave.customRates,
+          updatedBy: toSave.updatedBy ?? (user.displayName ?? user.email ?? ''),
+        },
+        user.uid
+      );
+    }, 900);
   };
 
-  const handleResetDefault = () => {
-    window.localStorage.removeItem(STORAGE_KEY);
-    if (window.location.hash.startsWith('#plan=')) {
-      window.history.replaceState(null, '', window.location.pathname);
-    }
-    setPlan(DEFAULT_SEASON_PLAN);
-    setActiveSeriesId(DEFAULT_SEASON_PLAN.series[0].id);
-    showToast('Plantilla original restaurada');
+  const handleResetDefault = async () => {
+    if (!user || !meta) return;
+    await clearTeamData(teamId);
+    await saveTeamMeta(
+      teamId,
+      meta,
+      {
+        teamName: 'Mi Equipo',
+        seasonName: 'Nueva Temporada',
+        currency: 'USD',
+        customRates: {},
+        updatedBy: user.displayName ?? user.email ?? '',
+      },
+      user.uid
+    );
+    setActiveSeriesId('');
+    showToast('Sala limpiada para todos');
   };
 
   const handleQuickShareLink = async () => {
-    const encoded = encodePlanToHash(plan);
-    const fullUrl = `${window.location.origin}${window.location.pathname}#plan=${encoded}`;
+    const url = new URL(window.location.href);
+    url.hash = '';
+    if (teamId !== 'main-team') {
+      url.searchParams.set('team', teamId);
+    }
     try {
-      await navigator.clipboard.writeText(fullUrl);
-      showToast('Enlace del equipo copiado al portapapeles');
+      await navigator.clipboard.writeText(url.toString());
+      showToast('Enlace permanente copiado (siempre actualizado)');
     } catch {
-      showToast('Abre "GitHub y Equipo" para copiar el enlace');
+      showToast('Copia la URL de tu navegador para compartirla');
     }
   };
 
@@ -318,7 +434,7 @@ export function App() {
     a.click();
     document.body.removeChild(a);
     URL.revokeObjectURL(url);
-    showToast('season-plan.json descargado para GitHub');
+    showToast('Respaldo season-plan.json descargado');
   };
 
   const navItems: { id: TabId; label: string; icon: React.ReactNode }[] = [
@@ -339,10 +455,118 @@ export function App() {
     },
     {
       id: 'github',
-      label: 'GitHub y Equipo',
+      label: 'Ajustes y Respaldo',
       icon: <GitBranch className="w-4 h-4 shrink-0" aria-hidden="true" />,
     },
   ];
+
+  // Loading auth gate
+  if (!authReady) {
+    return (
+      <div className="min-h-screen flex items-center justify-center bg-[#F8F9FB] dark:bg-[#0B0E14]">
+        <p className="text-sm text-slate-500 dark:text-slate-400">
+          Conectando con ApexPlan...
+        </p>
+      </div>
+    );
+  }
+
+  // Editorial Google Sign-In Gate (Real-Time Shared Workspace)
+  if (!user) {
+    return (
+      <div className="min-h-screen grid grid-cols-1 lg:grid-cols-12 bg-[#F8F9FB] dark:bg-[#0B0E14] text-[#0F1419] dark:text-[#F1F5F9]">
+        <div className="lg:col-span-6 p-8 sm:p-12 lg:p-16 flex flex-col justify-between">
+          <div className="flex items-center justify-between">
+            <div className="flex items-center gap-2.5">
+              <svg width="26" height="26" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                <rect width="24" height="24" rx="5" fill="#E12D39" />
+                <path
+                  d="M6.5 17.5L11.8 6.5H14.5L17.5 17.5H14.7L14.1 15H10.1L9.2 17.5H6.5ZM10.9 12.8H13.5L12.6 9.3L10.9 12.8Z"
+                  fill="#FFFFFF"
+                />
+              </svg>
+              <span className="font-display text-2xl font-bold tracking-tight">ApexPlan</span>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => setDarkMode((prev) => !prev)}
+              aria-label="Cambiar tema"
+              className="p-2 rounded-lg text-slate-500 hover:bg-slate-200/70 dark:hover:bg-slate-800 cursor-pointer"
+            >
+              {darkMode ? <Sun className="w-4 h-4 text-amber-400" /> : <Moon className="w-4 h-4" />}
+            </button>
+          </div>
+
+          <div className="max-w-md space-y-6 my-12">
+            <div className="space-y-2.5">
+              <p className="text-xs font-medium text-slate-500 dark:text-slate-400">
+                Sincronización en tiempo real · Mismo enlace para todos
+              </p>
+              <h1 className="font-display text-4xl sm:text-5xl font-bold tracking-tight leading-[1.03] [text-wrap:balance]">
+                Organiza tus compras de iRacing en equipo
+              </h1>
+              <p className="text-sm text-slate-600 dark:text-slate-300 leading-relaxed">
+                Inicia sesión con tu cuenta de Google para entrar al calendario compartido. Cada compra, circuito o moneda que edites se actualiza al instante para todos los demás sin generar enlaces nuevos.
+              </p>
+            </div>
+
+            {authError && (
+              <div className="px-4 py-3 rounded-lg bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800 text-xs text-rose-800 dark:text-rose-200">
+                {authError}
+              </div>
+            )}
+
+            <button
+              type="button"
+              onClick={handleGoogleLogin}
+              disabled={signingIn}
+              className="w-full sm:w-auto inline-flex items-center justify-center gap-3 px-6 py-3 rounded-lg bg-slate-900 dark:bg-white text-white dark:text-slate-900 text-sm font-semibold hover:opacity-90 disabled:opacity-50 transition-opacity cursor-pointer"
+            >
+              <svg width="18" height="18" viewBox="0 0 24 24" aria-hidden="true">
+                <path
+                  fill="#4285F4"
+                  d="M23.49 12.27c0-.79-.07-1.54-.19-2.27H12v4.51h6.47c-.29 1.48-1.14 2.73-2.4 3.58v3h3.86c2.26-2.09 3.56-5.17 3.56-8.82z"
+                />
+                <path
+                  fill="#34A853"
+                  d="M12 24c3.24 0 5.95-1.08 7.93-2.91l-3.86-3c-1.08.72-2.45 1.16-4.07 1.16-3.13 0-5.78-2.11-6.73-4.96H1.29v3.09C3.26 21.3 7.31 24 12 24z"
+                />
+                <path
+                  fill="#FBBC05"
+                  d="M5.27 14.29c-.25-.72-.38-1.49-.38-2.29s.14-1.57.38-2.29V6.62H1.29C.47 8.24 0 10.06 0 12s.47 3.76 1.29 5.38l3.98-3.09z"
+                />
+                <path
+                  fill="#EA4335"
+                  d="M12 4.75c1.77 0 3.35.61 4.6 1.8l3.42-3.42C17.95 1.19 15.24 0 12 0 7.31 0 3.26 2.7 1.29 6.62l3.98 3.09c.95-2.85 3.6-4.96 6.73-4.96z"
+                />
+              </svg>
+              <span>{signingIn ? 'Abriendo Google...' : 'Continuar con Google'}</span>
+            </button>
+          </div>
+
+          <p className="text-xs text-slate-500 dark:text-slate-400">
+            Sala activa: <span className="font-mono text-slate-700 dark:text-slate-300">{teamId}</span> · Funciona tanto en GitHub Pages como en local
+          </p>
+        </div>
+
+        <div className="hidden lg:block lg:col-span-6 relative bg-[#0B0E14] min-h-[420px]">
+          {!heroImgFailed ? (
+            <img
+              src={heroPitwallTrackImg}
+              alt="Automóvil GT3 saliendo del pit lane en circuito"
+              referrerPolicy="no-referrer"
+              onError={() => setHeroImgFailed(true)}
+              className="absolute inset-0 w-full h-full object-cover"
+            />
+          ) : (
+            <div className="absolute inset-0 bg-gradient-to-br from-slate-900 to-[#2A1216]" />
+          )}
+          <div className="absolute inset-0 bg-gradient-to-t from-[#0B0E14]/80 via-[#0B0E14]/20 to-transparent" />
+        </div>
+      </div>
+    );
+  }
 
   const activeBreadcrumbLabel =
     navItems.find((n) => n.id === activeTab)?.label ?? 'Calendario';
@@ -351,21 +575,13 @@ export function App() {
     <div className="min-h-screen flex bg-[#F8F9FB] dark:bg-[#0B0E14] text-[#0F1419] dark:text-[#F1F5F9] transition-colors duration-150">
       {/* Desktop Left Sidebar */}
       <aside className="hidden lg:flex lg:flex-col lg:w-64 lg:shrink-0 border-r border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0F141D] sticky top-0 h-screen">
-        {/* Single-Element Brand Zone */}
         <div className="h-16 px-6 flex items-center border-b border-slate-200 dark:border-slate-800">
           <button
             type="button"
             onClick={() => setActiveTab('calendar')}
             className="flex items-center gap-2.5 text-left whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#E12D39] rounded"
           >
-            <svg
-              width="24"
-              height="24"
-              viewBox="0 0 24 24"
-              fill="none"
-              aria-hidden="true"
-              className="shrink-0"
-            >
+            <svg width="24" height="24" viewBox="0 0 24 24" fill="none" aria-hidden="true" className="shrink-0">
               <rect width="24" height="24" rx="5" fill="#E12D39" />
               <path
                 d="M6.5 17.5L11.8 6.5H14.5L17.5 17.5H14.7L14.1 15H10.1L9.2 17.5H6.5ZM10.9 12.8H13.5L12.6 9.3L10.9 12.8Z"
@@ -378,7 +594,6 @@ export function App() {
           </button>
         </div>
 
-        {/* Navigation Links */}
         <nav className="p-4 space-y-1" aria-label="Navegación principal">
           {navItems.map((item) => {
             const isActive = activeTab === item.id;
@@ -400,7 +615,7 @@ export function App() {
           })}
         </nav>
 
-        {/* Live Squad Budget Summary in Sidebar */}
+        {/* Live Squad Budget Summary */}
         <div className="mt-2 mx-4 pt-4 border-t border-slate-200 dark:border-slate-800 flex-1 overflow-y-auto">
           <div className="flex items-center justify-between mb-3">
             <span className="text-xs font-semibold text-slate-500 dark:text-slate-400">
@@ -461,28 +676,53 @@ export function App() {
           </div>
         </div>
 
-        {/* Sidebar Footer: Theme Toggle */}
-        <div className="p-4 border-t border-slate-200 dark:border-slate-800">
+        {/* Sidebar Footer: Account + Theme */}
+        <div className="p-4 border-t border-slate-200 dark:border-slate-800 space-y-2">
+          <div className="flex items-center justify-between gap-2 px-1">
+            <div className="flex items-center gap-2 min-w-0">
+              {user.photoURL ? (
+                <img
+                  src={user.photoURL}
+                  alt={user.displayName ?? 'Usuario'}
+                  referrerPolicy="no-referrer"
+                  className="w-7 h-7 rounded-full shrink-0"
+                />
+              ) : (
+                <span className="w-7 h-7 rounded-full bg-slate-800 text-white text-xs font-bold flex items-center justify-center shrink-0">
+                  {(user.displayName ?? user.email ?? 'U').slice(0, 1).toUpperCase()}
+                </span>
+              )}
+              <span className="text-xs font-medium text-slate-700 dark:text-slate-200 truncate">
+                {user.displayName ?? user.email}
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={handleLogout}
+              title="Cerrar sesión"
+              className="p-1.5 rounded-md text-slate-400 hover:text-rose-600 dark:hover:text-rose-400 cursor-pointer shrink-0"
+            >
+              <LogOut className="w-3.5 h-3.5" aria-hidden="true" />
+            </button>
+          </div>
+
           <button
             type="button"
             onClick={() => setDarkMode((prev) => !prev)}
-            className="w-full flex items-center justify-between px-3 py-2 rounded-lg text-xs font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer"
+            className="w-full flex items-center gap-2 px-2 py-2 rounded-lg text-xs font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer"
           >
-            <span className="inline-flex items-center gap-2">
-              {darkMode ? (
-                <Sun className="w-4 h-4 text-amber-400" aria-hidden="true" />
-              ) : (
-                <Moon className="w-4 h-4 text-slate-500" aria-hidden="true" />
-              )}
-              <span>{darkMode ? 'Cambiar a modo claro' : 'Cambiar a modo oscuro'}</span>
-            </span>
+            {darkMode ? (
+              <Sun className="w-4 h-4 text-amber-400" aria-hidden="true" />
+            ) : (
+              <Moon className="w-4 h-4 text-slate-500" aria-hidden="true" />
+            )}
+            <span>{darkMode ? 'Cambiar a modo claro' : 'Cambiar a modo oscuro'}</span>
           </button>
         </div>
       </aside>
 
       {/* Main Column */}
       <div className="flex-1 flex flex-col min-w-0">
-        {/* Clean Contextual Top Bar */}
         <header className="h-16 sticky top-0 z-30 bg-[#F8F9FB]/95 dark:bg-[#0B0E14]/95 backdrop-blur-sm border-b border-slate-200 dark:border-slate-800 px-4 sm:px-6 lg:px-8 flex items-center justify-between gap-4">
           <div className="flex items-center gap-3 min-w-0">
             <button
@@ -494,10 +734,7 @@ export function App() {
               <Menu className="w-5 h-5" />
             </button>
 
-            <nav
-              aria-label="Ruta actual"
-              className="flex items-center gap-2 text-sm min-w-0"
-            >
+            <nav aria-label="Ruta actual" className="flex items-center gap-2 text-sm min-w-0">
               <span className="font-semibold text-slate-900 dark:text-white truncate">
                 {plan.teamName}
               </span>
@@ -506,6 +743,10 @@ export function App() {
               </span>
               <span className="text-slate-600 dark:text-slate-400 truncate">
                 {activeBreadcrumbLabel}
+              </span>
+              <span className="hidden sm:inline-flex items-center gap-1 ml-2 text-xs text-slate-500 dark:text-slate-400 whitespace-nowrap">
+                <Cloud className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" aria-hidden="true" />
+                <span>{syncReady ? 'En vivo' : 'Sincronizando...'}</span>
               </span>
             </nav>
           </div>
@@ -517,7 +758,7 @@ export function App() {
               className="hidden sm:inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#131822] text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 whitespace-nowrap shrink-0 transition-colors cursor-pointer"
             >
               <Link2 className="w-3.5 h-3.5" aria-hidden="true" />
-              <span>Compartir</span>
+              <span>Copiar enlace</span>
             </button>
 
             <button
@@ -526,75 +767,67 @@ export function App() {
               className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold rounded-lg bg-[#E12D39] text-white hover:bg-[#C81E2B] whitespace-nowrap shrink-0 transition-colors cursor-pointer"
             >
               <Download className="w-3.5 h-3.5" aria-hidden="true" />
-              <span>Exportar JSON</span>
+              <span>Respaldar JSON</span>
             </button>
           </div>
         </header>
 
-        {/* Shared URL Banner */}
-        {sharedBannerVisible && (
-          <div className="bg-slate-900 text-white dark:bg-slate-800 px-4 sm:px-6 lg:px-8 py-2.5 flex items-center justify-between gap-4 text-xs">
-            <span>
-              Cargaste el calendario compartido de <strong>{plan.teamName}</strong>. Tus cambios se guardan localmente hasta que exportes el JSON o compartas un nuevo enlace.
-            </span>
-            <button
-              type="button"
-              onClick={() => setSharedBannerVisible(false)}
-              className="p-1 rounded hover:bg-white/10 shrink-0 cursor-pointer"
-              aria-label="Cerrar aviso"
-            >
-              <X className="w-3.5 h-3.5" />
-            </button>
-          </div>
-        )}
-
-        {/* Active View Canvas */}
         <main className="flex-1 w-full max-w-[1280px] mx-auto px-4 sm:px-6 lg:px-8 py-6 lg:py-8">
-          {activeTab === 'calendar' && (
-            <CalendarView
-              plan={plan}
-              activeSeriesId={activeSeriesId}
-              onSelectSeries={setActiveSeriesId}
-              onCycleOwnership={handleCycleOwnership}
-              onUpdateWeek={handleUpdateWeek}
-              onAddSeries={handleAddSeries}
-            />
-          )}
+          {!syncReady ? (
+            <div className="p-12 text-center rounded-xl bg-white dark:bg-[#131822] border border-slate-200 dark:border-slate-800">
+              <p className="text-sm text-slate-500 dark:text-slate-400">
+                Cargando sala compartida en tiempo real...
+              </p>
+            </div>
+          ) : (
+            <>
+              {activeTab === 'calendar' && (
+                <CalendarView
+                  plan={plan}
+                  activeSeriesId={activeSeriesId}
+                  onSelectSeries={setActiveSeriesId}
+                  onCycleOwnership={handleCycleOwnership}
+                  onUpdateWeek={handleUpdateWeek}
+                  onAddSeries={handleAddSeries}
+                />
+              )}
 
-          {activeTab === 'drivers' && (
-            <DriversView
-              plan={plan}
-              activeSeriesId={activeSeriesId}
-              onAddDriver={handleAddDriver}
-              onUpdateDriver={handleUpdateDriver}
-              onRemoveDriver={handleRemoveDriver}
-              onSetOwnership={handleSetOwnership}
-            />
-          )}
+              {activeTab === 'drivers' && (
+                <DriversView
+                  plan={plan}
+                  activeSeriesId={activeSeriesId}
+                  onAddDriver={handleAddDriver}
+                  onUpdateDriver={handleUpdateDriver}
+                  onRemoveDriver={handleRemoveDriver}
+                  onSetOwnership={handleSetOwnership}
+                />
+              )}
 
-          {activeTab === 'catalog' && (
-            <CatalogView
-              plan={plan}
-              onCycleOwnership={handleCycleOwnership}
-              onAddCatalogItem={handleAddCatalogItem}
-            />
-          )}
+              {activeTab === 'catalog' && (
+                <CatalogView
+                  plan={plan}
+                  onCycleOwnership={handleCycleOwnership}
+                  onAddCatalogItem={handleAddCatalogItem}
+                />
+              )}
 
-          {activeTab === 'github' && (
-            <GithubSyncView
-              plan={plan}
-              activeSeries={activeSeries ?? null}
-              onReplacePlan={handleReplacePlan}
-              onUpdatePlanMeta={handleUpdatePlanMeta}
-              onResetDefault={handleResetDefault}
-            />
+              {activeTab === 'github' && (
+                <GithubSyncView
+                  plan={plan}
+                  teamId={teamId}
+                  activeSeries={activeSeries ?? null}
+                  onReplacePlan={handleReplacePlan}
+                  onUpdatePlanMeta={handleUpdatePlanMeta}
+                  onResetDefault={handleResetDefault}
+                />
+              )}
+            </>
           )}
         </main>
 
-        {/* Quiet Minimal Footer */}
         <footer className="border-t border-slate-200 dark:border-slate-800 px-4 sm:px-6 lg:px-8 py-4 text-xs text-slate-500 dark:text-slate-400 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
           <span>
-            ApexPlan · Organizador colaborativo de temporada iRacing
+            ApexPlan · Sincronización en tiempo real · Sala: <span className="font-mono">{teamId}</span>
           </span>
           <span>
             Precios oficiales en USD · Cada piloto puede elegir su moneda local y tasa de cambio
@@ -602,13 +835,9 @@ export function App() {
         </footer>
       </div>
 
-      {/* Mobile Navigation Drawer */}
+      {/* Mobile Drawer */}
       {mobileMenuOpen && (
-        <div
-          className="fixed inset-0 z-50 lg:hidden flex"
-          role="dialog"
-          aria-modal="true"
-        >
+        <div className="fixed inset-0 z-50 lg:hidden flex" role="dialog" aria-modal="true">
           <div
             className="fixed inset-0 bg-black/60 backdrop-blur-xs"
             onClick={() => setMobileMenuOpen(false)}
@@ -656,13 +885,13 @@ export function App() {
               <button
                 type="button"
                 onClick={() => {
-                  handleQuickShareLink();
+                  void handleQuickShareLink();
                   setMobileMenuOpen(false);
                 }}
                 className="w-full flex items-center justify-center gap-2 px-3 py-2.5 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 cursor-pointer"
               >
                 <Link2 className="w-4 h-4" />
-                <span>Copiar enlace del equipo</span>
+                <span>Copiar enlace</span>
               </button>
               <button
                 type="button"
@@ -672,12 +901,23 @@ export function App() {
                 {darkMode ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
                 <span>{darkMode ? 'Modo claro' : 'Modo oscuro'}</span>
               </button>
+              <button
+                type="button"
+                onClick={() => {
+                  void handleLogout();
+                  setMobileMenuOpen(false);
+                }}
+                className="w-full flex items-center justify-center gap-2 px-3 py-2.5 text-xs font-medium rounded-lg text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/30 cursor-pointer"
+              >
+                <LogOut className="w-4 h-4" />
+                <span>Cerrar sesión</span>
+              </button>
             </div>
           </div>
         </div>
       )}
 
-      {/* Subtle Bottom-Right Toast */}
+      {/* Toast */}
       {toast && (
         <div
           role="status"

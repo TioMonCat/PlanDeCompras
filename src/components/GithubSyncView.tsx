@@ -14,7 +14,6 @@ import {
 import { CurrencyCode, RacingSeries, SeasonPlan } from '../types/iracing';
 import {
   CURRENCY_RATES,
-  encodePlanToHash,
   generateDiscordMarkdown,
   getEffectiveRate,
 } from '../utils/calculations';
@@ -22,10 +21,11 @@ import garagePitwallOpsImg from '../assets/images/garage_pitwall_ops_17979933332
 
 interface GithubSyncViewProps {
   plan: SeasonPlan;
+  teamId: string;
   activeSeries: RacingSeries | null;
-  onReplacePlan: (nextPlan: SeasonPlan) => void;
+  onReplacePlan: (nextPlan: SeasonPlan) => Promise<void> | void;
   onUpdatePlanMeta: (patch: Partial<SeasonPlan>) => void;
-  onResetDefault: () => void;
+  onResetDefault: () => Promise<void> | void;
 }
 
 const OPS_IMAGE = garagePitwallOpsImg;
@@ -42,6 +42,7 @@ function normalizeGithubRawUrl(input: string): string {
 
 export const GithubSyncView: React.FC<GithubSyncViewProps> = ({
   plan,
+  teamId,
   activeSeries,
   onReplacePlan,
   onUpdatePlanMeta,
@@ -90,15 +91,24 @@ export const GithubSyncView: React.FC<GithubSyncViewProps> = ({
   };
 
   const handleCopyShareLink = async () => {
-    const encoded = encodePlanToHash(plan);
-    const base = `${window.location.origin}${window.location.pathname}`;
-    const fullUrl = `${base}#plan=${encoded}`;
-    await navigator.clipboard.writeText(fullUrl);
-    flashCopied('link');
-    setSyncMessage({
-      type: 'success',
-      text: 'Enlace del equipo copiado. Cualquier amigo que lo abra cargará exactamente esta configuración.',
-    });
+    const url = new URL(window.location.href);
+    url.hash = '';
+    if (teamId !== 'main-team') {
+      url.searchParams.set('team', teamId);
+    }
+    try {
+      await navigator.clipboard.writeText(url.toString());
+      flashCopied('link');
+      setSyncMessage({
+        type: 'success',
+        text: 'Enlace permanente copiado. Todo el equipo verá los cambios en tiempo real al abrir esta misma dirección.',
+      });
+    } catch {
+      setSyncMessage({
+        type: 'error',
+        text: 'No se pudo copiar automáticamente. Copia la dirección de tu navegador para compartirla.',
+      });
+    }
   };
 
   const handleCopyDiscord = async () => {
@@ -114,7 +124,7 @@ export const GithubSyncView: React.FC<GithubSyncViewProps> = ({
     flashCopied('discord');
   };
 
-  const validateAndApplyJson = (text: string, sourceLabel: string) => {
+  const validateAndApplyJson = async (text: string, sourceLabel: string) => {
     try {
       const parsed = JSON.parse(text) as SeasonPlan;
       if (
@@ -126,16 +136,16 @@ export const GithubSyncView: React.FC<GithubSyncViewProps> = ({
       ) {
         throw new Error('Estructura inválida');
       }
-      onReplacePlan(parsed);
+      await onReplacePlan(parsed);
       setSyncMessage({
         type: 'success',
-        text: `Plan sincronizado correctamente desde ${sourceLabel} (${parsed.drivers.length} pilotos, ${parsed.series.length} series).`,
+        text: `Plan importado y sincronizado en tiempo real desde ${sourceLabel} (${parsed.drivers.length} pilotos, ${parsed.series.length} series).`,
       });
       setPasteJson('');
     } catch {
       setSyncMessage({
         type: 'error',
-        text: 'El archivo o texto JSON no tiene el formato válido de ApexPlan (season-plan.json).',
+        text: 'No se pudo importar el JSON. Verifica que el formato sea válido de ApexPlan (season-plan.json) y tengas conexión.',
       });
     }
   };
@@ -146,7 +156,7 @@ export const GithubSyncView: React.FC<GithubSyncViewProps> = ({
     const reader = new FileReader();
     reader.onload = () => {
       if (typeof reader.result === 'string') {
-        validateAndApplyJson(reader.result, file.name);
+        void validateAndApplyJson(reader.result, file.name);
       }
     };
     reader.readAsText(file);
@@ -166,7 +176,7 @@ export const GithubSyncView: React.FC<GithubSyncViewProps> = ({
       }
       const text = await res.text();
       onUpdatePlanMeta({ githubRepoUrl: rawUrl.trim() });
-      validateAndApplyJson(text, 'GitHub');
+      await validateAndApplyJson(text, 'GitHub');
     } catch {
       setSyncMessage({
         type: 'error',
@@ -184,43 +194,43 @@ export const GithubSyncView: React.FC<GithubSyncViewProps> = ({
         <div className="lg:col-span-7 p-6 md:p-8 flex flex-col justify-between gap-6">
           <div>
             <p className="text-xs text-slate-500 dark:text-slate-400">
-              Colaboración sin servidor · GitHub Pages · Pull Requests · Enlaces compartibles
+              Sincronización en tiempo real · Mismo enlace permanente · Respaldo JSON
             </p>
             <h1 className="mt-1.5 font-display text-3xl sm:text-4xl font-bold tracking-tight text-slate-900 dark:text-white [text-wrap:balance]">
-              Sincroniza y edita el calendario en GitHub con tu equipo
+              Comparte una sola URL y edita en vivo con tu equipo
             </h1>
             <p className="mt-2.5 text-sm text-slate-600 dark:text-slate-300 leading-relaxed max-w-xl">
-              Todo el calendario, los pilotos y las compras viven en un único archivo{' '}
+              Cualquier compra, piloto o circuito que cambies se guarda en la nube y aparece al instante en las pantallas de todos tus amigos en la sala{' '}
               <code className="font-mono text-xs px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-900 dark:text-slate-100">
-                public/season-plan.json
+                {teamId}
               </code>
-              . Sube esta web a GitHub Pages y cualquier amigo podrá actualizar lo que compró mediante Pull Request, importando el JSON o enviando un enlace directo.
+              . También puedes descargar un respaldo JSON cuando lo necesites.
             </p>
           </div>
 
           <div className="flex flex-wrap items-center gap-3">
             <button
               type="button"
-              onClick={handleDownloadJson}
+              onClick={handleCopyShareLink}
               className="inline-flex items-center gap-2 px-4 py-2.5 text-xs font-semibold rounded-lg bg-[#E12D39] text-white hover:bg-[#C81E2B] whitespace-nowrap shrink-0 transition-colors cursor-pointer"
             >
-              <Download className="w-4 h-4" aria-hidden="true" />
-              <span>Descargar season-plan.json</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={handleCopyShareLink}
-              className="inline-flex items-center gap-2 px-4 py-2.5 text-xs font-semibold rounded-lg border border-slate-200 dark:border-slate-700 text-slate-800 dark:text-slate-100 hover:bg-slate-50 dark:hover:bg-slate-800 whitespace-nowrap shrink-0 transition-colors cursor-pointer"
-            >
               {copiedAction === 'link' ? (
-                <Check className="w-4 h-4 text-emerald-600" aria-hidden="true" />
+                <Check className="w-4 h-4" aria-hidden="true" />
               ) : (
                 <Link2 className="w-4 h-4" aria-hidden="true" />
               )}
               <span>
-                {copiedAction === 'link' ? 'Enlace copiado' : 'Copiar enlace compartible'}
+                {copiedAction === 'link' ? 'Enlace copiado' : 'Copiar enlace permanente'}
               </span>
+            </button>
+
+            <button
+              type="button"
+              onClick={handleDownloadJson}
+              className="inline-flex items-center gap-2 px-4 py-2.5 text-xs font-semibold rounded-lg border border-slate-200 dark:border-slate-700 text-slate-800 dark:text-slate-100 hover:bg-slate-50 dark:hover:bg-slate-800 whitespace-nowrap shrink-0 transition-colors cursor-pointer"
+            >
+              <Download className="w-4 h-4" aria-hidden="true" />
+              <span>Respaldar JSON</span>
             </button>
 
             <button
@@ -279,7 +289,7 @@ export const GithubSyncView: React.FC<GithubSyncViewProps> = ({
               Configuración del equipo y temporada
             </h2>
             <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
-              Personaliza los datos que aparecen en el encabezado y al exportar a GitHub.
+              Los cambios se sincronizan automáticamente para todos los miembros de la sala.
             </p>
           </div>
 
@@ -344,15 +354,15 @@ export const GithubSyncView: React.FC<GithubSyncViewProps> = ({
 
             <div className="pt-2 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between">
               <span className="text-xs text-slate-500 dark:text-slate-400">
-                Restaurar plantilla original de ejemplo
+                Vaciar pilotos, catálogo y series de esta sala
               </span>
               <button
                 type="button"
-                onClick={onResetDefault}
+                onClick={() => void onResetDefault()}
                 className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
               >
                 <RotateCcw className="w-3.5 h-3.5" aria-hidden="true" />
-                <span>Restablecer</span>
+                <span>Limpiar sala</span>
               </button>
             </div>
           </div>
@@ -435,7 +445,7 @@ export const GithubSyncView: React.FC<GithubSyncViewProps> = ({
               <button
                 type="button"
                 disabled={!pasteJson.trim()}
-                onClick={() => validateAndApplyJson(pasteJson, 'texto pegado')}
+                onClick={() => void validateAndApplyJson(pasteJson, 'texto pegado')}
                 className="self-end px-3.5 py-2 text-xs font-semibold rounded-lg bg-[#E12D39] text-white hover:bg-[#C81E2B] disabled:opacity-40 whitespace-nowrap shrink-0 cursor-pointer"
               >
                 Aplicar
@@ -465,7 +475,7 @@ export const GithubSyncView: React.FC<GithubSyncViewProps> = ({
           )}
         </div>
         <p className="mt-2.5 text-xs text-slate-500 dark:text-slate-400">
-          Los precios oficiales de iRacing se guardan siempre en USD. Ajusta aquí el valor de cada moneda frente al dólar para que todo el equipo vea el estimado actualizado en <code className="font-mono">season-plan.json</code>.
+          Los precios oficiales de iRacing se guardan siempre en USD. Ajusta aquí el valor de cada moneda frente al dólar para que todo el equipo vea el estimado actualizado al instante.
         </p>
 
         <div className="mt-4 grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3">
@@ -520,7 +530,7 @@ export const GithubSyncView: React.FC<GithubSyncViewProps> = ({
         <div className="flex items-center gap-2 pb-4 border-b border-slate-100 dark:border-slate-800">
           <GitBranch className="w-4 h-4 text-[#E12D39]" aria-hidden="true" />
           <h2 className="font-display text-2xl font-bold text-slate-900 dark:text-white">
-            Cómo colaborar en GitHub Pages en 3 pasos
+            Cómo colaborar en tiempo real en 3 pasos
           </h2>
         </div>
 
@@ -528,32 +538,31 @@ export const GithubSyncView: React.FC<GithubSyncViewProps> = ({
           <div className="space-y-1.5">
             <p className="font-mono text-xs font-semibold text-[#E12D39]">01.</p>
             <h3 className="font-semibold text-sm text-slate-900 dark:text-white">
-              Sube el proyecto a tu repositorio
+              Comparte un único enlace
             </h3>
             <p className="text-xs text-slate-600 dark:text-slate-400 leading-relaxed">
-              Activa GitHub Pages en la configuración del repositorio. La aplicación cargará automáticamente el archivo{' '}
-              <code className="font-mono">public/season-plan.json</code> al abrirse.
+              Envía la URL de tu GitHub Pages a tus amigos. No hace falta generar enlaces nuevos cada vez que alguien hace un cambio.
             </p>
           </div>
 
           <div className="space-y-1.5">
             <p className="font-mono text-xs font-semibold text-[#E12D39]">02.</p>
             <h3 className="font-semibold text-sm text-slate-900 dark:text-white">
-              Cada piloto marca sus compras
+              Inicien sesión con Google
             </h3>
             <p className="text-xs text-slate-600 dark:text-slate-400 leading-relaxed">
-              Tus amigos entran a la web, marcan qué circuitos ya tienen o pusieron en el carrito, y pulsan{' '}
-              <strong>Descargar season-plan.json</strong> o <strong>Copiar enlace compartible</strong>.
+              Cada piloto entra con su cuenta de Google verificada y accede inmediatamente a la misma sala compartida (
+              <code className="font-mono">{teamId}</code>).
             </p>
           </div>
 
           <div className="space-y-1.5">
             <p className="font-mono text-xs font-semibold text-[#E12D39]">03.</p>
             <h3 className="font-semibold text-sm text-slate-900 dark:text-white">
-              Actualiza con un commit o Pull Request
+              Edición simultánea en vivo
             </h3>
             <p className="text-xs text-slate-600 dark:text-slate-400 leading-relaxed">
-              Reemplaza <code className="font-mono">public/season-plan.json</code> en GitHub (incluso desde el editor web de GitHub). En segundos todo el equipo verá el calendario actualizado.
+              Marca circuitos como comprados, añade series o ajusta tasas de cambio: todos los conectados ven el cambio en segundos.
             </p>
           </div>
         </div>

@@ -1,0 +1,278 @@
+{
+  "entities": {
+    "Team": {
+      "title": "Team",
+      "description": "Shared iRacing season planning workspace metadata and currency FX rates.",
+      "type": "object",
+      "properties": {
+        "teamName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80,
+          "description": "Display name of the racing team."
+        },
+        "seasonName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80,
+          "description": "Season label (e.g. Temporada 2027 S1)."
+        },
+        "currency": {
+          "type": "string",
+          "enum": ["USD", "EUR", "MXN", "ARS", "CLP", "COP", "BRL", "PEN", "UYU", "GBP", "CAD"],
+          "description": "Team reference currency code."
+        },
+        "customRates": {
+          "type": "object",
+          "description": "Optional map of currency codes to units per 1 USD."
+        },
+        "openEdit": {
+          "type": "boolean",
+          "description": "Whether any verified signed-in user with the link can collaborate."
+        },
+        "createdByUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "description": "UID of the team creator (immutable)."
+        },
+        "updatedBy": {
+          "type": "string",
+          "maxLength": 80,
+          "description": "Display name of the last editor."
+        },
+        "updatedByUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "description": "UID of the last editor."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp (immutable)."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server update timestamp."
+        }
+      },
+      "required": [
+        "teamName",
+        "seasonName",
+        "currency",
+        "customRates",
+        "openEdit",
+        "createdByUid",
+        "updatedBy",
+        "updatedByUid",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "Driver": {
+      "title": "Driver",
+      "description": "A driver in the shared team roster with personal currency and tax preferences.",
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60
+        },
+        "handle": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60
+        },
+        "color": {
+          "type": "string",
+          "pattern": "^#[0-9a-fA-F]{6}$",
+          "maxLength": 7
+        },
+        "club40": {
+          "type": "boolean"
+        },
+        "currency": {
+          "type": "string",
+          "enum": ["USD", "EUR", "MXN", "ARS", "CLP", "COP", "BRL", "PEN", "UYU", "GBP", "CAD"]
+        },
+        "customExchangeRate": {
+          "type": "number"
+        },
+        "taxRatePercent": {
+          "type": "number"
+        },
+        "notes": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "updatedByUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["name", "handle", "color", "club40", "currency", "updatedByUid", "updatedAt"]
+    },
+    "CatalogItem": {
+      "title": "CatalogItem",
+      "description": "An iRacing track or car with official USD price.",
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "shortName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60
+        },
+        "type": {
+          "type": "string",
+          "enum": ["track", "car"]
+        },
+        "price": {
+          "type": "number"
+        },
+        "isBase": {
+          "type": "boolean"
+        },
+        "country": {
+          "type": "string",
+          "maxLength": 60
+        },
+        "category": {
+          "type": "string",
+          "enum": ["Road", "Formula", "Oval", "GT"]
+        },
+        "updatedByUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["name", "shortName", "type", "price", "isBase", "category", "updatedByUid", "updatedAt"]
+    },
+    "Series": {
+      "title": "Series",
+      "description": "A 12-week iRacing racing series schedule.",
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "shortName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40
+        },
+        "license": {
+          "type": "string",
+          "enum": ["R", "D", "C", "B", "A"]
+        },
+        "category": {
+          "type": "string",
+          "enum": ["GT", "Formula", "Road"]
+        },
+        "participationCredit": {
+          "type": "number"
+        },
+        "carIds": {
+          "type": "array"
+        },
+        "weeks": {
+          "type": "array"
+        },
+        "updatedByUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "name",
+        "shortName",
+        "license",
+        "category",
+        "participationCredit",
+        "carIds",
+        "weeks",
+        "updatedByUid",
+        "updatedAt"
+      ]
+    },
+    "Ownership": {
+      "title": "Ownership",
+      "description": "Per-driver ownership state for a single catalog item.",
+      "type": "object",
+      "properties": {
+        "driverId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "itemId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "status": {
+          "type": "string",
+          "enum": ["owned", "planned", "missing"]
+        },
+        "updatedByUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["driverId", "itemId", "status", "updatedByUid", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/teams/{teamId}": {
+      "schema": { "$ref": "#/entities/Team" },
+      "description": "Shared team room metadata, FX rates, and collaboration policy."
+    },
+    "/teams/{teamId}/drivers/{driverId}": {
+      "schema": { "$ref": "#/entities/Driver" },
+      "description": "Drivers belonging to the team room."
+    },
+    "/teams/{teamId}/catalog/{itemId}": {
+      "schema": { "$ref": "#/entities/CatalogItem" },
+      "description": "Tracks and cars catalog for the team room."
+    },
+    "/teams/{teamId}/series/{seriesId}": {
+      "schema": { "$ref": "#/entities/Series" },
+      "description": "12-week racing series schedules for the team room."
+    },
+    "/teams/{teamId}/ownership/{entryId}": {
+      "schema": { "$ref": "#/entities/Ownership" },
+      "description": "Atomic driver-item ownership status documents."
+    }
+  }
+}

@@ -1,0 +1,222 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // 1. Global Safety Net (Default Deny)
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- Global Hardened Primitives ---
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidCurrency(code) {
+      return code is string && code in ['USD', 'EUR', 'MXN', 'ARS', 'CLP', 'COP', 'BRL', 'PEN', 'UYU', 'GBP', 'CAD'];
+    }
+
+    function hasTeamAccess(teamId) {
+      let teamPath = /databases/$(database)/documents/teams/$(teamId);
+      return exists(teamPath) && (
+        get(teamPath).data.openEdit == true ||
+        get(teamPath).data.createdByUid == request.auth.uid
+      );
+    }
+
+    // --- Validation Blueprints ---
+    function isValidTeam(data) {
+      return data.keys().hasAll([
+          'teamName', 'seasonName', 'currency', 'customRates', 'openEdit',
+          'createdByUid', 'updatedBy', 'updatedByUid', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'teamName', 'seasonName', 'currency', 'customRates', 'openEdit',
+          'createdByUid', 'updatedBy', 'updatedByUid', 'createdAt', 'updatedAt'
+        ])
+        && data.teamName is string && data.teamName.size() >= 1 && data.teamName.size() <= 80
+        && data.seasonName is string && data.seasonName.size() >= 1 && data.seasonName.size() <= 80
+        && isValidCurrency(data.currency)
+        && data.customRates is map && data.customRates.size() <= 15
+        && data.openEdit is bool
+        && data.createdByUid is string && data.createdByUid.size() >= 1 && data.createdByUid.size() <= 128
+        && data.updatedBy is string && data.updatedBy.size() <= 80
+        && data.updatedByUid == request.auth.uid
+        && data.createdAt is timestamp
+        && data.updatedAt == request.time;
+    }
+
+    function isValidDriver(data) {
+      return data.keys().hasAll([
+          'name', 'handle', 'color', 'club40', 'currency', 'updatedByUid', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'name', 'handle', 'color', 'club40', 'currency',
+          'customExchangeRate', 'taxRatePercent', 'notes', 'updatedByUid', 'updatedAt'
+        ])
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 60
+        && data.handle is string && data.handle.size() >= 1 && data.handle.size() <= 60
+        && data.color is string && data.color.size() == 7 && data.color.matches('^#[0-9a-fA-F]{6}$')
+        && data.club40 is bool
+        && isValidCurrency(data.currency)
+        && (!('customExchangeRate' in data) || (data.customExchangeRate is number && data.customExchangeRate > 0 && data.customExchangeRate <= 1000000))
+        && (!('taxRatePercent' in data) || (data.taxRatePercent is number && data.taxRatePercent >= 0 && data.taxRatePercent <= 200))
+        && (!('notes' in data) || (data.notes is string && data.notes.size() <= 200))
+        && data.updatedByUid == request.auth.uid
+        && data.updatedAt == request.time;
+    }
+
+    function isValidCatalogItem(data) {
+      return data.keys().hasAll([
+          'name', 'shortName', 'type', 'price', 'isBase', 'category', 'updatedByUid', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'name', 'shortName', 'type', 'price', 'isBase', 'country', 'category', 'updatedByUid', 'updatedAt'
+        ])
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 120
+        && data.shortName is string && data.shortName.size() >= 1 && data.shortName.size() <= 60
+        && data.type is string && data.type in ['track', 'car']
+        && data.price is number && data.price >= 0 && data.price <= 1000
+        && data.isBase is bool
+        && (!('country' in data) || (data.country is string && data.country.size() <= 60))
+        && data.category is string && data.category in ['Road', 'Formula', 'Oval', 'GT']
+        && data.updatedByUid == request.auth.uid
+        && data.updatedAt == request.time;
+    }
+
+    function isValidSeries(data) {
+      return data.keys().hasAll([
+          'name', 'shortName', 'license', 'category', 'participationCredit',
+          'carIds', 'weeks', 'updatedByUid', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'name', 'shortName', 'license', 'category', 'participationCredit',
+          'carIds', 'weeks', 'updatedByUid', 'updatedAt'
+        ])
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 120
+        && data.shortName is string && data.shortName.size() >= 1 && data.shortName.size() <= 40
+        && data.license is string && data.license in ['R', 'D', 'C', 'B', 'A']
+        && data.category is string && data.category in ['GT', 'Formula', 'Road']
+        && data.participationCredit is number && data.participationCredit >= 0 && data.participationCredit <= 100
+        && data.carIds is list && data.carIds.size() <= 30 && (data.carIds.size() == 0 || data.carIds[0] is string)
+        && data.weeks is list && data.weeks.size() <= 16 && (data.weeks.size() == 0 || data.weeks[0] is map)
+        && data.updatedByUid == request.auth.uid
+        && data.updatedAt == request.time;
+    }
+
+    function isValidOwnership(data) {
+      return data.keys().hasAll(['driverId', 'itemId', 'status', 'updatedByUid', 'updatedAt'])
+        && data.keys().hasOnly(['driverId', 'itemId', 'status', 'updatedByUid', 'updatedAt'])
+        && isValidId(data.driverId)
+        && isValidId(data.itemId)
+        && data.status is string && data.status in ['owned', 'planned', 'missing']
+        && data.updatedByUid == request.auth.uid
+        && data.updatedAt == request.time;
+    }
+
+    // Startup connectivity check document
+    match /test/connection {
+      allow get: if isSignedIn();
+    }
+
+    // Shared Real-Time Team Rooms (no root list allowed)
+    match /teams/{teamId} {
+      allow get: if isVerified() && isValidId(teamId)
+        && (!exists(/databases/$(database)/documents/teams/$(teamId)) || existing().openEdit == true || existing().createdByUid == request.auth.uid);
+
+      allow create: if isVerified() && isValidId(teamId)
+        && isValidTeam(incoming())
+        && incoming().createdByUid == request.auth.uid
+        && incoming().createdAt == request.time;
+
+      allow update: if isVerified() && isValidId(teamId)
+        && isValidTeam(incoming())
+        && incoming().createdByUid == existing().createdByUid
+        && incoming().createdAt == existing().createdAt
+        && (
+          (existing().openEdit == true && incoming().diff(existing()).affectedKeys().hasOnly([
+            'teamName', 'seasonName', 'currency', 'customRates', 'updatedBy', 'updatedByUid', 'updatedAt'
+          ])) ||
+          (existing().createdByUid == request.auth.uid && incoming().diff(existing()).affectedKeys().hasOnly([
+            'teamName', 'seasonName', 'currency', 'customRates', 'openEdit', 'updatedBy', 'updatedByUid', 'updatedAt'
+          ]))
+        );
+
+      allow delete: if isVerified() && isValidId(teamId)
+        && existing().createdByUid == request.auth.uid;
+
+      // Subcollection: Drivers
+      match /drivers/{driverId} {
+        allow get: if isVerified() && isValidId(teamId) && isValidId(driverId) && hasTeamAccess(teamId);
+        allow list: if isVerified() && isValidId(teamId) && hasTeamAccess(teamId);
+        allow create: if isVerified() && isValidId(teamId) && isValidId(driverId)
+          && isValidDriver(incoming()) && hasTeamAccess(teamId);
+        allow update: if isVerified() && isValidId(teamId) && isValidId(driverId)
+          && isValidDriver(incoming()) && hasTeamAccess(teamId)
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'name', 'handle', 'color', 'club40', 'currency',
+            'customExchangeRate', 'taxRatePercent', 'notes', 'updatedByUid', 'updatedAt'
+          ]);
+        allow delete: if isVerified() && isValidId(teamId) && isValidId(driverId) && hasTeamAccess(teamId);
+      }
+
+      // Subcollection: Catalog (Tracks & Cars)
+      match /catalog/{itemId} {
+        allow get: if isVerified() && isValidId(teamId) && isValidId(itemId) && hasTeamAccess(teamId);
+        allow list: if isVerified() && isValidId(teamId) && hasTeamAccess(teamId);
+        allow create: if isVerified() && isValidId(teamId) && isValidId(itemId)
+          && isValidCatalogItem(incoming()) && hasTeamAccess(teamId);
+        allow update: if isVerified() && isValidId(teamId) && isValidId(itemId)
+          && isValidCatalogItem(incoming()) && hasTeamAccess(teamId)
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'name', 'shortName', 'type', 'price', 'isBase', 'country', 'category', 'updatedByUid', 'updatedAt'
+          ]);
+        allow delete: if isVerified() && isValidId(teamId) && isValidId(itemId) && hasTeamAccess(teamId);
+      }
+
+      // Subcollection: 12-Week Series
+      match /series/{seriesId} {
+        allow get: if isVerified() && isValidId(teamId) && isValidId(seriesId) && hasTeamAccess(teamId);
+        allow list: if isVerified() && isValidId(teamId) && hasTeamAccess(teamId);
+        allow create: if isVerified() && isValidId(teamId) && isValidId(seriesId)
+          && isValidSeries(incoming()) && hasTeamAccess(teamId);
+        allow update: if isVerified() && isValidId(teamId) && isValidId(seriesId)
+          && isValidSeries(incoming()) && hasTeamAccess(teamId)
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'name', 'shortName', 'license', 'category', 'participationCredit',
+            'carIds', 'weeks', 'updatedByUid', 'updatedAt'
+          ]);
+        allow delete: if isVerified() && isValidId(teamId) && isValidId(seriesId) && hasTeamAccess(teamId);
+      }
+
+      // Subcollection: Atomic Driver-Item Ownership
+      match /ownership/{entryId} {
+        allow get: if isVerified() && isValidId(teamId) && isValidId(entryId) && hasTeamAccess(teamId);
+        allow list: if isVerified() && isValidId(teamId) && hasTeamAccess(teamId);
+        allow create: if isVerified() && isValidId(teamId) && isValidId(entryId)
+          && isValidOwnership(incoming()) && hasTeamAccess(teamId);
+        allow update: if isVerified() && isValidId(teamId) && isValidId(entryId)
+          && isValidOwnership(incoming()) && hasTeamAccess(teamId)
+          && incoming().driverId == existing().driverId
+          && incoming().itemId == existing().itemId
+          && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedByUid', 'updatedAt']);
+        allow delete: if isVerified() && isValidId(teamId) && isValidId(entryId) && hasTeamAccess(teamId);
+      }
+    }
+  }
+}
