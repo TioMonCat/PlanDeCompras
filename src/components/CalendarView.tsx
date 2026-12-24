@@ -31,6 +31,7 @@ import {
 } from '../utils/calculations';
 import { StatusButton } from './StatusButton';
 import { ConfirmDialog } from './ConfirmDialog';
+import { MonthlyCalendarView } from './MonthlyCalendarView';
 import heroPitwallTrackImg from '../assets/images/hero_pitwall_track_1797993333342.jpg';
 
 interface CalendarViewProps {
@@ -56,7 +57,7 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
   onUpdateSeries,
   onDeleteSeries,
 }) => {
-  const [viewMode, setViewMode] = useState<'grid' | 'matrix'>('grid');
+  const [viewMode, setViewMode] = useState<'grid' | 'matrix' | 'month'>('grid');
   const [readinessFilter, setReadinessFilter] = useState<'all' | 'missing' | 'ready'>('all');
   const [focusDriverId, setFocusDriverId] = useState<string>('all');
   const [searchQuery, setSearchQuery] = useState('');
@@ -68,6 +69,7 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
   const [isAddingWeek, setIsAddingWeek] = useState(false);
   const [deletingWeek, setDeletingWeek] = useState<ScheduleWeek | null>(null);
   const [editTrackId, setEditTrackId] = useState('');
+  const [editCarIds, setEditCarIds] = useState<string[]>([]);
   const [editDate, setEditDate] = useState('');
   const [editLayout, setEditLayout] = useState('');
   const [editNotes, setEditNotes] = useState('');
@@ -127,7 +129,8 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
             d.id,
             activeSeries,
             w.trackId,
-            includePlannedInReadiness
+            includePlannedInReadiness,
+            w.carIds
           ).ready
       )
     ).length;
@@ -156,7 +159,13 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
       .filter((w) => {
         const track = plan.catalog.find((c) => c.id === w.trackId);
         if (q) {
-          const hay = `${track?.name ?? ''} ${track?.shortName ?? ''} ${track?.country ?? ''} ${w.layout ?? ''} ${w.notes ?? ''} ${w.startDate} ${formatShortDate(w.startDate)}`.toLowerCase();
+          const weekCarsText = (w.carIds ?? [])
+            .map((id) => {
+              const car = plan.catalog.find((c) => c.id === id);
+              return car ? `${car.name} ${car.shortName}` : '';
+            })
+            .join(' ');
+          const hay = `${track?.name ?? ''} ${track?.shortName ?? ''} ${track?.country ?? ''} ${weekCarsText} ${w.layout ?? ''} ${w.notes ?? ''} ${w.startDate} ${formatShortDate(w.startDate)}`.toLowerCase();
           if (!hay.includes(q)) return false;
         }
 
@@ -172,7 +181,8 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
               d.id,
               activeSeries,
               w.trackId,
-              includePlannedInReadiness
+              includePlannedInReadiness,
+              w.carIds
             ).ready
         );
 
@@ -189,14 +199,15 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
     includePlannedInReadiness,
   ]);
 
-  const openAddRaceDate = () => {
+  const openAddRaceDate = (presetDate?: string) => {
     if (!activeSeries) return;
     const maxWeek = activeSeries.weeks.reduce((max, w) => Math.max(max, w.week), 0);
-    const today = new Date().toISOString().slice(0, 10);
+    const defaultDate = presetDate || new Date().toISOString().slice(0, 10);
     setIsAddingWeek(true);
-    setEditingWeek({ week: maxWeek + 1, startDate: today, trackId: '' });
+    setEditingWeek({ week: maxWeek + 1, startDate: defaultDate, trackId: '' });
     setEditTrackId('');
-    setEditDate(today);
+    setEditCarIds([]);
+    setEditDate(defaultDate);
     setEditLayout('');
     setEditNotes('');
   };
@@ -205,19 +216,28 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
     setIsAddingWeek(false);
     setEditingWeek(week);
     setEditTrackId(week.trackId);
+    setEditCarIds(week.carIds ? [...week.carIds] : []);
     setEditDate(week.startDate);
     setEditLayout(week.layout ?? '');
     setEditNotes(week.notes ?? '');
   };
 
+  const toggleEditCar = (carId: string) => {
+    setEditCarIds((prev) =>
+      prev.includes(carId) ? prev.filter((id) => id !== carId) : [...prev, carId]
+    );
+  };
+
   const handleSaveWeek = (e: React.FormEvent) => {
     e.preventDefault();
     if (!editingWeek || !activeSeries) return;
+    const cleanCarIds = editCarIds.length > 0 ? editCarIds : undefined;
     if (isAddingWeek) {
       const nextEntry: ScheduleWeek = {
         week: editingWeek.week,
         startDate: editDate,
         trackId: editTrackId,
+        carIds: cleanCarIds,
         layout: editLayout.trim() || undefined,
         notes: editNotes.trim() || undefined,
       };
@@ -228,6 +248,7 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
     } else {
       onUpdateWeek(activeSeries.id, editingWeek.week, {
         trackId: editTrackId,
+        carIds: cleanCarIds,
         startDate: editDate,
         layout: editLayout.trim() || undefined,
         notes: editNotes.trim() || undefined,
@@ -851,7 +872,7 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
               type="text"
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="Buscar circuito o fecha..."
+              placeholder="Buscar circuito, auto o fecha..."
               className="w-full pl-9 pr-3 py-2 text-sm rounded-lg bg-white dark:bg-[#131822] border border-slate-200 dark:border-slate-800 text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:border-[#E12D39]"
             />
           </div>
@@ -903,7 +924,7 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
         <div className="flex flex-wrap items-center gap-3">
           <button
             type="button"
-            onClick={openAddRaceDate}
+            onClick={() => openAddRaceDate()}
             className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold rounded-lg bg-[#E12D39] text-white hover:bg-[#C81E2B] whitespace-nowrap shrink-0 transition-colors cursor-pointer"
           >
             <Plus className="w-3.5 h-3.5" aria-hidden="true" />
@@ -946,12 +967,36 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
               <Table2 className="w-3.5 h-3.5" aria-hidden="true" />
               <span>Matriz</span>
             </button>
+            <button
+              type="button"
+              onClick={() => setViewMode('month')}
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
+                viewMode === 'month'
+                  ? 'bg-white dark:bg-[#131822] text-slate-900 dark:text-white shadow-xs'
+                  : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+              }`}
+            >
+              <CalendarDays className="w-3.5 h-3.5" aria-hidden="true" />
+              <span>Calendario</span>
+            </button>
           </div>
         </div>
       </section>
 
-      {/* Empty Search / No Race Dates State */}
-      {filteredWeeks.length === 0 ? (
+      {/* Monthly Visual Calendar Mode (always interactive even with 0 dates) */}
+      {viewMode === 'month' ? (
+        <MonthlyCalendarView
+          plan={plan}
+          activeSeries={activeSeries}
+          weeks={filteredWeeks}
+          focusDriverId={focusDriverId}
+          includePlannedInReadiness={includePlannedInReadiness}
+          onCycleOwnership={onCycleOwnership}
+          onEditWeek={openEditWeek}
+          onDeleteWeek={setDeletingWeek}
+          onAddDateAt={(isoDate) => openAddRaceDate(isoDate)}
+        />
+      ) : filteredWeeks.length === 0 ? (
         <div className="p-12 text-center rounded-xl bg-white dark:bg-[#131822] border border-slate-200 dark:border-slate-800">
           <CalendarDays
             className="w-8 h-8 text-slate-400 mx-auto mb-3"
@@ -970,7 +1015,7 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
           {activeSeries.weeks.length === 0 ? (
             <button
               type="button"
-              onClick={openAddRaceDate}
+              onClick={() => openAddRaceDate()}
               className="mt-4 inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold rounded-lg bg-[#E12D39] text-white hover:bg-[#C81E2B] transition-colors cursor-pointer"
             >
               <Plus className="w-4 h-4" aria-hidden="true" />
@@ -995,6 +1040,9 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
         <section className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
           {filteredWeeks.map((week, idx) => {
             const track = plan.catalog.find((c) => c.id === week.trackId);
+            const weekCars = (week.carIds ?? [])
+              .map((id) => plan.catalog.find((c) => c.id === id))
+              .filter((c): c is ContentItem => Boolean(c));
             const displayedDrivers =
               focusDriverId === 'all'
                 ? plan.drivers
@@ -1007,7 +1055,8 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
                   d.id,
                   activeSeries,
                   week.trackId,
-                  includePlannedInReadiness
+                  includePlannedInReadiness,
+                  week.carIds
                 ).ready
             ).length;
             const allReady = readyCount === plan.drivers.length && plan.drivers.length > 0;
@@ -1135,53 +1184,120 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
                   </div>
                 </div>
 
-                {/* Per-Driver Interactive Checklist */}
-                <div className="pt-3 border-t border-slate-100 dark:border-slate-800/80 divide-y divide-slate-100 dark:divide-slate-800/50">
-                  {displayedDrivers.map((drv) => {
-                    const status = track
-                      ? getItemStatus(plan, drv.id, track)
-                      : 'missing';
-                    const hasCar = hasEligibleCar(
-                      plan,
-                      drv.id,
-                      activeSeries,
-                      includePlannedInReadiness
-                    );
+                {/* Per-Driver Interactive Track Checklist */}
+                <div className="pt-3 border-t border-slate-100 dark:border-slate-800/80 space-y-3">
+                  <div className="divide-y divide-slate-100 dark:divide-slate-800/50">
+                    {displayedDrivers.map((drv) => {
+                      const status = track
+                        ? getItemStatus(plan, drv.id, track)
+                        : 'missing';
+                      const hasCar = hasEligibleCar(
+                        plan,
+                        drv.id,
+                        activeSeries,
+                        includePlannedInReadiness,
+                        week.carIds
+                      );
 
-                    return (
-                      <div
-                        key={drv.id}
-                        className="py-2 first:pt-0 last:pb-0 flex items-center justify-between gap-2"
-                      >
-                        <div className="flex items-center gap-2 min-w-0">
-                          <span
-                            className="w-6 h-6 rounded-full text-[11px] font-bold text-white inline-flex items-center justify-center shrink-0"
-                            style={{ backgroundColor: drv.color }}
-                          >
-                            {drv.name.slice(0, 1).toUpperCase()}
-                          </span>
-                          <div className="min-w-0">
-                            <span className="text-sm font-medium text-slate-800 dark:text-slate-200 truncate block">
-                              {drv.name}
+                      return (
+                        <div
+                          key={drv.id}
+                          className="py-2 first:pt-0 last:pb-0 flex items-center justify-between gap-2"
+                        >
+                          <div className="flex items-center gap-2 min-w-0">
+                            <span
+                              className="w-6 h-6 rounded-full text-[11px] font-bold text-white inline-flex items-center justify-center shrink-0"
+                              style={{ backgroundColor: drv.color }}
+                            >
+                              {drv.name.slice(0, 1).toUpperCase()}
                             </span>
-                            {!hasCar && (
-                              <span className="inline-flex items-center gap-1 text-[11px] text-rose-600 dark:text-rose-400">
-                                <AlertCircle className="w-3 h-3 shrink-0" aria-hidden="true" />
-                                <span>Sin auto de serie</span>
+                            <div className="min-w-0">
+                              <span className="text-sm font-medium text-slate-800 dark:text-slate-200 truncate block">
+                                {drv.name}
                               </span>
+                              {!hasCar && (
+                                <span className="inline-flex items-center gap-1 text-[11px] text-rose-600 dark:text-rose-400">
+                                  <AlertCircle className="w-3 h-3 shrink-0" aria-hidden="true" />
+                                  <span>
+                                    {weekCars.length > 0
+                                      ? 'Falta vehículo'
+                                      : 'Sin auto de serie'}
+                                  </span>
+                                </span>
+                              )}
+                            </div>
+                          </div>
+
+                          <StatusButton
+                            status={status}
+                            isBase={track?.isBase}
+                            compact
+                            onClick={() => track && onCycleOwnership(drv.id, track.id)}
+                          />
+                        </div>
+                      );
+                    })}
+                  </div>
+
+                  {/* Per-Date Assigned Vehicles */}
+                  {weekCars.length > 0 && (
+                    <div className="pt-3 border-t border-slate-100 dark:border-slate-800/80 space-y-2">
+                      <div className="flex items-center justify-between text-[11px] font-semibold text-slate-500 dark:text-slate-400">
+                        <span className="inline-flex items-center gap-1.5">
+                          <Car className="w-3.5 h-3.5 text-[#E12D39]" aria-hidden="true" />
+                          <span>Vehículos ({weekCars.length})</span>
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => openEditWeek(week)}
+                          className="font-medium text-slate-500 hover:text-[#E12D39] cursor-pointer"
+                        >
+                          Editar
+                        </button>
+                      </div>
+
+                      <div className="space-y-2">
+                        {weekCars.map((car) => (
+                          <div
+                            key={car.id}
+                            className="rounded-lg bg-slate-50 dark:bg-[#0F141D] border border-slate-200/70 dark:border-slate-800/80 p-2.5 space-y-1.5"
+                          >
+                            <div className="flex items-center justify-between gap-2 text-xs">
+                              <span className="font-semibold text-slate-800 dark:text-slate-100 truncate">
+                                {car.shortName}
+                              </span>
+                              <span className="font-mono tabular-nums text-[11px] text-slate-500 dark:text-slate-400 shrink-0">
+                                {car.isBase ? 'Base' : formatOfficialUsd(car.price)}
+                              </span>
+                            </div>
+                            {displayedDrivers.length > 0 && (
+                              <div className="space-y-1">
+                                {displayedDrivers.map((drv) => {
+                                  const carStatus = getItemStatus(plan, drv.id, car);
+                                  return (
+                                    <div
+                                      key={drv.id}
+                                      className="flex items-center justify-between gap-2"
+                                    >
+                                      <span className="text-xs text-slate-600 dark:text-slate-400 truncate">
+                                        {drv.name}
+                                      </span>
+                                      <StatusButton
+                                        status={carStatus}
+                                        isBase={car.isBase}
+                                        compact
+                                        onClick={() => onCycleOwnership(drv.id, car.id)}
+                                      />
+                                    </div>
+                                  );
+                                })}
+                              </div>
                             )}
                           </div>
-                        </div>
-
-                        <StatusButton
-                          status={status}
-                          isBase={track?.isBase}
-                          compact
-                          onClick={() => track && onCycleOwnership(drv.id, track.id)}
-                        />
+                        ))}
                       </div>
-                    );
-                  })}
+                    </div>
+                  )}
                 </div>
               </article>
             );
@@ -1218,6 +1334,9 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
               <tbody className="divide-y divide-slate-100 dark:divide-slate-800/70 text-sm">
                 {filteredWeeks.map((week, idx) => {
                   const track = plan.catalog.find((c) => c.id === week.trackId);
+                  const weekCars = (week.carIds ?? [])
+                    .map((id) => plan.catalog.find((c) => c.id === id))
+                    .filter((c): c is ContentItem => Boolean(c));
                   const readyCount = plan.drivers.filter(
                     (d) =>
                       isDriverReadyForWeek(
@@ -1225,108 +1344,142 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
                         d.id,
                         activeSeries,
                         week.trackId,
-                        includePlannedInReadiness
+                        includePlannedInReadiness,
+                        week.carIds
                       ).ready
                   ).length;
                   const allReady = readyCount === plan.drivers.length && plan.drivers.length > 0;
 
                   return (
-                    <tr
-                      key={week.week}
-                      className="hover:bg-slate-50/80 dark:hover:bg-slate-800/30 transition-colors"
-                    >
-                      <td className="py-3 pl-5 pr-3 font-mono tabular-nums font-semibold text-xs text-slate-900 dark:text-slate-100 whitespace-nowrap">
-                        #{String(idx + 1).padStart(2, '0')}
-                      </td>
-                      <td className="py-3 px-3 font-mono tabular-nums text-xs text-slate-500 dark:text-slate-400 whitespace-nowrap">
-                        {formatShortDate(week.startDate)}
-                      </td>
-                      <td className="py-3 px-3">
-                        <div className="font-medium text-slate-900 dark:text-slate-100">
-                          {track?.shortName ?? (week.trackId ? week.trackId : 'Sin circuito asignado')}
-                        </div>
-                        <div className="text-xs text-slate-500 dark:text-slate-400">
-                          {week.layout ?? track?.country ?? 'Configuración estándar'}
-                        </div>
-                      </td>
-                      <td className="py-3 px-3 text-right font-mono tabular-nums text-xs text-slate-600 dark:text-slate-300 whitespace-nowrap">
-                        {!track ? (
-                          '—'
-                        ) : track.isBase ? (
-                          'Base'
-                        ) : (
-                          <div>
-                            <div className="font-semibold text-slate-900 dark:text-slate-100">
-                              {formatOfficialUsd(track.price)}
-                            </div>
-                            {(() => {
-                              const focused =
-                                focusDriverId !== 'all'
-                                  ? plan.drivers.find((d) => d.id === focusDriverId)
-                                  : undefined;
-                              const refCur = focused
-                                ? getDriverCurrency(focused, plan.currency)
-                                : plan.currency;
-                              if (refCur === 'USD') return null;
-                              const localStr = focused
-                                ? formatDriverLocalMoney(track.price, focused, plan)
-                                : formatMoney(track.price, plan.currency, plan.customRates);
-                              return (
-                                <div className="text-[11px] text-slate-500 dark:text-slate-400">
-                                  ≈ {localStr}
-                                </div>
-                              );
-                            })()}
+                    <React.Fragment key={week.week}>
+                      <tr className="hover:bg-slate-50/80 dark:hover:bg-slate-800/30 transition-colors">
+                        <td className="py-3 pl-5 pr-3 font-mono tabular-nums font-semibold text-xs text-slate-900 dark:text-slate-100 whitespace-nowrap">
+                          #{String(idx + 1).padStart(2, '0')}
+                        </td>
+                        <td className="py-3 px-3 font-mono tabular-nums text-xs text-slate-500 dark:text-slate-400 whitespace-nowrap">
+                          {formatShortDate(week.startDate)}
+                        </td>
+                        <td className="py-3 px-3">
+                          <div className="font-medium text-slate-900 dark:text-slate-100">
+                            {track?.shortName ?? (week.trackId ? week.trackId : 'Sin circuito asignado')}
                           </div>
-                        )}
-                      </td>
-                      {plan.drivers.map((drv) => {
-                        const status = track
-                          ? getItemStatus(plan, drv.id, track)
-                          : 'missing';
-                        return (
-                          <td key={drv.id} className="py-3 px-3 text-center">
-                            <StatusButton
-                              status={status}
-                              isBase={track?.isBase}
-                              compact
-                              onClick={() => track && onCycleOwnership(drv.id, track.id)}
-                            />
-                          </td>
-                        );
-                      })}
-                      <td className="py-3 px-3 text-right font-mono tabular-nums text-xs whitespace-nowrap">
-                        <span
-                          className={
-                            allReady
-                              ? 'font-semibold text-emerald-700 dark:text-emerald-400'
-                              : 'text-slate-600 dark:text-slate-300'
-                          }
+                          <div className="text-xs text-slate-500 dark:text-slate-400">
+                            {week.layout ?? track?.country ?? 'Configuración estándar'}
+                          </div>
+                        </td>
+                        <td className="py-3 px-3 text-right font-mono tabular-nums text-xs text-slate-600 dark:text-slate-300 whitespace-nowrap">
+                          {!track ? (
+                            '—'
+                          ) : track.isBase ? (
+                            'Base'
+                          ) : (
+                            <div>
+                              <div className="font-semibold text-slate-900 dark:text-slate-100">
+                                {formatOfficialUsd(track.price)}
+                              </div>
+                              {(() => {
+                                const focused =
+                                  focusDriverId !== 'all'
+                                    ? plan.drivers.find((d) => d.id === focusDriverId)
+                                    : undefined;
+                                const refCur = focused
+                                  ? getDriverCurrency(focused, plan.currency)
+                                  : plan.currency;
+                                if (refCur === 'USD') return null;
+                                const localStr = focused
+                                  ? formatDriverLocalMoney(track.price, focused, plan)
+                                  : formatMoney(track.price, plan.currency, plan.customRates);
+                                return (
+                                  <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                                    ≈ {localStr}
+                                  </div>
+                                );
+                              })()}
+                            </div>
+                          )}
+                        </td>
+                        {plan.drivers.map((drv) => {
+                          const status = track
+                            ? getItemStatus(plan, drv.id, track)
+                            : 'missing';
+                          return (
+                            <td key={drv.id} className="py-3 px-3 text-center">
+                              <StatusButton
+                                status={status}
+                                isBase={track?.isBase}
+                                compact
+                                onClick={() => track && onCycleOwnership(drv.id, track.id)}
+                              />
+                            </td>
+                          );
+                        })}
+                        <td className="py-3 px-3 text-right font-mono tabular-nums text-xs whitespace-nowrap">
+                          <span
+                            className={
+                              allReady
+                                ? 'font-semibold text-emerald-700 dark:text-emerald-400'
+                                : 'text-slate-600 dark:text-slate-300'
+                            }
+                          >
+                            {readyCount}/{plan.drivers.length}
+                          </span>
+                        </td>
+                        <td className="py-3 pl-2 pr-5 text-right whitespace-nowrap">
+                          <div className="inline-flex items-center gap-1">
+                            <button
+                              type="button"
+                              onClick={() => openEditWeek(week)}
+                              className="p-1.5 rounded-md text-slate-400 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer"
+                              title="Editar fecha de carrera"
+                            >
+                              <Pencil className="w-3.5 h-3.5" aria-hidden="true" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setDeletingWeek(week)}
+                              className="p-1.5 rounded-md text-slate-400 hover:text-rose-600 dark:hover:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40 transition-colors cursor-pointer"
+                              title="Eliminar fecha de carrera"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
+                            </button>
+                          </div>
+                        </td>
+                      </tr>
+
+                      {weekCars.map((car) => (
+                        <tr
+                          key={`${week.week}-car-${car.id}`}
+                          className="bg-slate-50/50 dark:bg-[#0F141D]/70 hover:bg-slate-100/60 dark:hover:bg-slate-800/30 transition-colors"
                         >
-                          {readyCount}/{plan.drivers.length}
-                        </span>
-                      </td>
-                      <td className="py-3 pl-2 pr-5 text-right whitespace-nowrap">
-                        <div className="inline-flex items-center gap-1">
-                          <button
-                            type="button"
-                            onClick={() => openEditWeek(week)}
-                            className="p-1.5 rounded-md text-slate-400 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer"
-                            title="Editar fecha de carrera"
-                          >
-                            <Pencil className="w-3.5 h-3.5" aria-hidden="true" />
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => setDeletingWeek(week)}
-                            className="p-1.5 rounded-md text-slate-400 hover:text-rose-600 dark:hover:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40 transition-colors cursor-pointer"
-                            title="Eliminar fecha de carrera"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
-                          </button>
-                        </div>
-                      </td>
-                    </tr>
+                          <td className="py-2 pl-5 pr-3 text-right text-slate-400">
+                            <Car className="w-3.5 h-3.5 inline-block" aria-hidden="true" />
+                          </td>
+                          <td className="py-2 px-3 text-[11px] text-slate-400 whitespace-nowrap">
+                            Vehículo
+                          </td>
+                          <td className="py-2 px-3 text-xs font-medium text-slate-700 dark:text-slate-300">
+                            {car.name}
+                          </td>
+                          <td className="py-2 px-3 text-right font-mono tabular-nums text-[11px] text-slate-500 dark:text-slate-400 whitespace-nowrap">
+                            {car.isBase ? 'Base' : formatOfficialUsd(car.price)}
+                          </td>
+                          {plan.drivers.map((drv) => {
+                            const carStatus = getItemStatus(plan, drv.id, car);
+                            return (
+                              <td key={drv.id} className="py-2 px-3 text-center">
+                                <StatusButton
+                                  status={carStatus}
+                                  isBase={car.isBase}
+                                  compact
+                                  onClick={() => onCycleOwnership(drv.id, car.id)}
+                                />
+                              </td>
+                            );
+                          })}
+                          <td colSpan={2} className="py-2 pr-5" />
+                        </tr>
+                      ))}
+                    </React.Fragment>
                   );
                 })}
               </tbody>
@@ -1343,7 +1496,7 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
           aria-modal="true"
           aria-labelledby="edit-week-title"
         >
-          <div className="w-full max-w-md rounded-xl bg-white dark:bg-[#131822] border border-slate-200 dark:border-slate-800 p-6 shadow-xl">
+          <div className="w-full max-w-md rounded-xl bg-white dark:bg-[#131822] border border-slate-200 dark:border-slate-800 p-6 shadow-xl max-h-[90vh] overflow-y-auto">
             <div className="flex items-center justify-between pb-4 border-b border-slate-100 dark:border-slate-800">
               <h3
                 id="edit-week-title"
@@ -1411,6 +1564,56 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
                     </option>
                   ))}
                 </select>
+              </div>
+
+              <div>
+                <div className="flex items-center justify-between mb-1.5">
+                  <label className="block text-xs font-medium text-slate-600 dark:text-slate-400">
+                    Vehículos para esta fecha ({editCarIds.length})
+                  </label>
+                  {editCarIds.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => setEditCarIds([])}
+                      className="text-[11px] text-slate-500 hover:text-[#E12D39] cursor-pointer"
+                    >
+                      Limpiar selección
+                    </button>
+                  )}
+                </div>
+                {cars.length === 0 ? (
+                  <p className="text-xs text-slate-500 dark:text-slate-400 py-1.5">
+                    Aún no hay autos en el catálogo. Añádelos en la pestaña Catálogo.
+                  </p>
+                ) : (
+                  <div className="max-h-36 overflow-y-auto rounded-lg border border-slate-200 dark:border-slate-800 divide-y divide-slate-100 dark:divide-slate-800/70 bg-slate-50 dark:bg-[#0B0E14]">
+                    {cars.map((car) => {
+                      const checked = editCarIds.includes(car.id);
+                      return (
+                        <label
+                          key={car.id}
+                          className="flex items-center justify-between gap-2 px-3 py-2 text-xs text-slate-800 dark:text-slate-200 cursor-pointer hover:bg-slate-100/70 dark:hover:bg-slate-800/40"
+                        >
+                          <span className="flex items-center gap-2 min-w-0">
+                            <input
+                              type="checkbox"
+                              checked={checked}
+                              onChange={() => toggleEditCar(car.id)}
+                              className="rounded border-slate-300 text-[#E12D39] focus:ring-[#E12D39]"
+                            />
+                            <span className="truncate">{car.name}</span>
+                          </span>
+                          <span className="font-mono text-slate-500 shrink-0">
+                            {car.isBase ? 'Base' : formatOfficialUsd(car.price)}
+                          </span>
+                        </label>
+                      );
+                    })}
+                  </div>
+                )}
+                <p className="mt-1 text-[11px] text-slate-500 dark:text-slate-400">
+                  Si seleccionas uno o más, se tomarán en cuenta para calcular si cada piloto puede correr esta fecha y su carrito.
+                </p>
               </div>
 
               <div>

@@ -539,13 +539,18 @@ export function App() {
     const nextSeries = plan.series.map((s) => {
       const hasCar = s.carIds.includes(itemId);
       const hasTrack = s.weeks.some((w) => w.trackId === itemId);
-      if (!hasCar && !hasTrack) return s;
+      const hasWeekCar = s.weeks.some((w) => (w.carIds ?? []).includes(itemId));
+      if (!hasCar && !hasTrack && !hasWeekCar) return s;
       const cleaned: RacingSeries = {
         ...s,
         carIds: s.carIds.filter((id) => id !== itemId),
-        weeks: s.weeks.map((w) =>
-          w.trackId === itemId ? { ...w, trackId: '' } : w
-        ),
+        weeks: s.weeks.map((w) => ({
+          ...w,
+          trackId: w.trackId === itemId ? '' : w.trackId,
+          ...(w.carIds
+            ? { carIds: w.carIds.filter((id) => id !== itemId) }
+            : {}),
+        })),
       };
       affectedSeries.push(cleaned);
       return cleaned;

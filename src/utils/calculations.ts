@@ -124,12 +124,16 @@ export function hasEligibleCar(
   plan: SeasonPlan,
   driverId: string,
   series: RacingSeries,
-  includePlanned: boolean
+  includePlanned: boolean,
+  weekCarIds?: string[]
 ): boolean {
-  if (series.carIds.length === 0) return true;
-  return series.carIds.some((carId) => {
-    const car = plan.catalog.find((c) => c.id === carId);
-    if (!car) return false;
+  const sourceCarIds =
+    weekCarIds && weekCarIds.length > 0 ? weekCarIds : series.carIds;
+  const validCars = sourceCarIds
+    .map((id) => plan.catalog.find((c) => c.id === id))
+    .filter((c): c is ContentItem => Boolean(c));
+  if (validCars.length === 0) return true;
+  return validCars.some((car) => {
     const status = getItemStatus(plan, driverId, car);
     return status === 'owned' || (includePlanned && status === 'planned');
   });
@@ -140,7 +144,8 @@ export function isDriverReadyForWeek(
   driverId: string,
   series: RacingSeries,
   trackId: string,
-  includePlanned: boolean
+  includePlanned: boolean,
+  weekCarIds?: string[]
 ): { ready: boolean; hasTrack: boolean; hasCar: boolean; trackStatus: OwnershipStatus } {
   const track = plan.catalog.find((c) => c.id === trackId);
   const trackStatus: OwnershipStatus = track
@@ -148,7 +153,7 @@ export function isDriverReadyForWeek(
     : 'missing';
   const hasTrack =
     trackStatus === 'owned' || (includePlanned && trackStatus === 'planned');
-  const hasCar = hasEligibleCar(plan, driverId, series, includePlanned);
+  const hasCar = hasEligibleCar(plan, driverId, series, includePlanned, weekCarIds);
   return {
     ready: hasTrack && hasCar,
     hasTrack,
@@ -164,11 +169,8 @@ export function computeDriverSummary(
 ): DriverCostSummary {
   const relevantItemIds = new Set<string>();
 
-  if (selectedSeries) {
-    selectedSeries.weeks.forEach((w) => relevantItemIds.add(w.trackId));
-    // For cars, if the driver already owns or plans an eligible car in this series, count only those;
-    // otherwise include the first non-base car so they see they need a car.
-    const eligibleCars = selectedSeries.carIds
+  const addEligibleCars = (carIds: string[]) => {
+    const eligibleCars = carIds
       .map((id) => plan.catalog.find((c) => c.id === id))
       .filter((c): c is ContentItem => Boolean(c));
 
@@ -182,22 +184,27 @@ export function computeDriverSummary(
     } else if (eligibleCars.length > 0) {
       relevantItemIds.add(eligibleCars[0].id);
     }
+  };
+
+  if (selectedSeries) {
+    selectedSeries.weeks.forEach((w) => {
+      if (w.trackId) relevantItemIds.add(w.trackId);
+      if (w.carIds && w.carIds.length > 0) {
+        addEligibleCars(w.carIds);
+      }
+    });
+    // Include series-level eligible cars as well
+    addEligibleCars(selectedSeries.carIds);
   } else {
     // All series combined
     plan.series.forEach((ser) => {
-      ser.weeks.forEach((w) => relevantItemIds.add(w.trackId));
-      const eligibleCars = ser.carIds
-        .map((id) => plan.catalog.find((c) => c.id === id))
-        .filter((c): c is ContentItem => Boolean(c));
-      const ownedOrPlannedCars = eligibleCars.filter((c) => {
-        const st = getItemStatus(plan, driver.id, c);
-        return st === 'owned' || st === 'planned';
+      ser.weeks.forEach((w) => {
+        if (w.trackId) relevantItemIds.add(w.trackId);
+        if (w.carIds && w.carIds.length > 0) {
+          addEligibleCars(w.carIds);
+        }
       });
-      if (ownedOrPlannedCars.length > 0) {
-        ownedOrPlannedCars.forEach((c) => relevantItemIds.add(c.id));
-      } else if (eligibleCars.length > 0) {
-        relevantItemIds.add(eligibleCars[0].id);
-      }
+      addEligibleCars(ser.carIds);
     });
   }
 
@@ -237,10 +244,10 @@ export function computeDriverSummary(
   const targetSeries = selectedSeries ?? plan.series[0];
   if (targetSeries) {
     for (const w of targetSeries.weeks) {
-      if (isDriverReadyForWeek(plan, driver.id, targetSeries, w.trackId, false).ready) {
+      if (isDriverReadyForWeek(plan, driver.id, targetSeries, w.trackId, false, w.carIds).ready) {
         readyWeeksOwnedOnly++;
       }
-      if (isDriverReadyForWeek(plan, driver.id, targetSeries, w.trackId, true).ready) {
+      if (isDriverReadyForWeek(plan, driver.id, targetSeries, w.trackId, true, w.carIds).ready) {
         readyWeeksWithPlanned++;
       }
     }
@@ -269,10 +276,16 @@ export function computeDriverSummary(
 export function getCatalogUsageMap(plan: SeasonPlan): Record<string, string[]> {
   const usage: Record<string, string[]> = {};
   for (const ser of plan.series) {
-    const usedTracks = new Set(ser.weeks.map((w) => w.trackId));
+    const usedTracks = new Set(ser.weeks.map((w) => w.trackId).filter(Boolean));
     usedTracks.forEach((id) => {
       if (!usage[id]) usage[id] = [];
       if (!usage[id].includes(ser.shortName)) usage[id].push(ser.shortName);
+    });
+    ser.weeks.forEach((w) => {
+      (w.carIds ?? []).forEach((id) => {
+        if (!usage[id]) usage[id] = [];
+        if (!usage[id].includes(ser.shortName)) usage[id].push(ser.shortName);
+      });
     });
     ser.carIds.forEach((id) => {
       if (!usage[id]) usage[id] = [];
@@ -357,11 +370,15 @@ export function generateDiscordMarkdown(
   } else {
     sortedWeeks.forEach((w, idx) => {
       const track = plan.catalog.find((c) => c.id === w.trackId);
+      const weekCarNames = (w.carIds ?? [])
+        .map((id) => plan.catalog.find((c) => c.id === id)?.shortName)
+        .filter((name): name is string => Boolean(name));
+      const carLabel = weekCarNames.length > 0 ? ` [${weekCarNames.join(', ')}]` : '';
       const readyDrivers = plan.drivers.filter(
-        (d) => isDriverReadyForWeek(plan, d.id, activeSeries, w.trackId, true).ready
+        (d) => isDriverReadyForWeek(plan, d.id, activeSeries, w.trackId, true, w.carIds).ready
       );
       const missingDrivers = plan.drivers.filter(
-        (d) => !isDriverReadyForWeek(plan, d.id, activeSeries, w.trackId, true).ready
+        (d) => !isDriverReadyForWeek(plan, d.id, activeSeries, w.trackId, true, w.carIds).ready
       );
       const missingText =
         missingDrivers.length === 0
@@ -370,7 +387,7 @@ export function generateDiscordMarkdown(
       lines.push(
         `#${String(idx + 1).padStart(2, '0')} (${formatShortDate(w.startDate)}) · **${
           track?.shortName ?? (w.trackId || 'Sin circuito')
-        }** — ${readyDrivers.length}/${plan.drivers.length} listos (${missingText})`
+        }**${carLabel} — ${readyDrivers.length}/${plan.drivers.length} listos (${missingText})`
       );
     });
   }

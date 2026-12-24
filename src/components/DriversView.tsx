@@ -652,7 +652,11 @@ export const DriversView: React.FC<DriversViewProps> = ({
                       if (scope === 'active' && activeSeries) {
                         return (
                           activeSeries.carIds.includes(item.id) ||
-                          activeSeries.weeks.some((w) => w.trackId === item.id)
+                          activeSeries.weeks.some(
+                            (w) =>
+                              w.trackId === item.id ||
+                              (w.carIds ?? []).includes(item.id)
+                          )
                         );
                       }
                       return true;

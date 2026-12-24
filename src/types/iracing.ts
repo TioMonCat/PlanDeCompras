@@ -43,9 +43,10 @@ export interface Driver {
 }
 
 export interface ScheduleWeek {
-  week: number; // 1 to 12
+  week: number; // sequential id within series
   startDate: string; // ISO YYYY-MM-DD
   trackId: string;
+  carIds?: string[]; // Optional specific vehicles required/eligible for this race date
   layout?: string;
   notes?: string;
 }

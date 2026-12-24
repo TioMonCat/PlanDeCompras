@@ -137,6 +137,18 @@ export function sanitizeSeriesPayload(series: RacingSeries, uid: string) {
       startDate: clampStr(w.startDate, 20, ''),
       trackId: w.trackId ? sanitizeId(w.trackId) : '',
     };
+    if (Array.isArray(w.carIds) && w.carIds.length > 0) {
+      const cleanCarIds = Array.from(
+        new Set(
+          w.carIds
+            .filter((id): id is string => typeof id === 'string' && Boolean(id.trim()))
+            .map((id) => sanitizeId(id))
+        )
+      ).slice(0, 20);
+      if (cleanCarIds.length > 0) {
+        obj.carIds = cleanCarIds;
+      }
+    }
     if (w.layout && w.layout.trim()) obj.layout = w.layout.trim().slice(0, 80);
     if (w.notes && w.notes.trim()) obj.notes = w.notes.trim().slice(0, 200);
     return obj;
